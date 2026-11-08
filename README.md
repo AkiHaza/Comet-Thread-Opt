@@ -2,6 +2,8 @@
 
 基于 [AkiAppOpt](https://github.com/AkiHaza/AkiAppOpt) 的 Android 应用线程 CPU 亲和性配置模块。
 
+模块版本为 `9.0`，版本码为 `90`；AkiAppOpt 程序版本保持 `1.2.0`。
+
 ## 自动适配
 
 仓库已将原 `Common` 与 `8G3` 两个模块合并为 `module/`：
@@ -34,11 +36,15 @@ update/                    在线更新元数据
 
 ## 源码与成品
 
-- 源码同步自 `AkiHaza/AkiAppOpt` 的 `Dev` 分支提交 `73620e2a677cadf1f3d4ebab2ba97ec797a35ff4`，与本次 1.2.0 成品对应，保留在 `module/AppOpt.c` 供源码追溯。
-- 运行程序使用用户提供的 `AppOpt-Aki-1.2.0(207-73620e2)-207.zip` 中的成品，版本为 `Aki-1.2.0(207-73620e2)`，版本码为 `207`。
+- 源码同步自 `AkiHaza/AkiAppOpt` 的 `Dev` 分支提交 `477f008d2f773ff6f11fa7001325ab6ba9ba7998`，与本次 1.2.0 成品对应，保留在 `module/AppOpt.c` 供源码追溯。
+- 运行程序使用用户提供的 `AppOpt-Aki-1.2.0(209-477f008)-209.zip` 中的成品，版本为 `Aki-1.2.0(209-477f008)`，版本码为 `209`。
 - 压缩包中的 ARM32 目录 `armabi-v7a` 映射到本仓库既有的 `armeabi-v7a` 目录，程序内容保持不变。模块仍沿用 `AppOpt` 标识。
 - CI 使用 `module/bin/SHA256SUMS` 校验三种架构的成品，并对模块脚本执行 `sh -n` 语法检查；校验通过后按原目录结构打包，不重新编译程序。源码仅保留在仓库中，不进入安装包。
-- 启动脚本同步上游 watchdog、服务锁和有界日志支持，包含 KernelSU late-load 的实例清理与恢复。
+- 启动脚本同步上游 watchdog、服务锁和有界日志支持，包含 KernelSU late-load 的实例清理与恢复。PID、锁及日志统一放入权限为 `0700` 的 `run/` 目录，启动时兼容迁移旧版运行文件；日志路径为 `/data/adb/modules/AppOpt/run/AppOpt.log`。
+
+## 下载与刷入
+
+GitHub Actions 的 Artifacts 直接提供可刷入的 `9.0.zip`，不再将模块 ZIP 再压缩一层。下载后无需解压，直接在 Magisk/KernelSU 的模块安装页面选择该 ZIP；压缩包根目录包含 `module.prop`、`customize.sh` 和 `META-INF/`。在线更新元数据指向 `9.0.0` Release 下的 `9.0.zip`，正式在线更新前需将同一文件发布到该 Release。
 
 ## 规则类型
 

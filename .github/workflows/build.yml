@@ -59,12 +59,13 @@ jobs:
           chmod 0755 "$MODULE_DIR"/*.sh
           chmod 0755 "$MODULE_DIR/META-INF/com/google/android/update-binary"
           (cd "$MODULE_DIR" && zip -r -9 "../$artifact" . -x 'AppOpt.c')
+          unzip -tq "$artifact"
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
 
-      - name: Upload module
-        uses: actions/upload-artifact@v4
+      - name: Upload flashable module ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.package.outputs.artifact }}
           path: comet/${{ steps.package.outputs.artifact }}
+          archive: false
           if-no-files-found: error
           retention-days: 14
