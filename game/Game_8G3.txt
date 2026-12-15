@@ -206,10 +206,10 @@ com.tencent.tmgp.supercell.brawlstars{Thread-*}=2-4
 com.tencent.tmgp.supercell.brawlstars=2-6
 
 # 无畏契约
-com.tencent.tmgp.codev{GameThread}=7
-com.tencent.tmgp.codev{RenderThread}=2-4
-com.tencent.tmgp.codev{NativeThread}=2-4
-com.tencent.tmgp.codev=2-6
+com.tencent.tmgp.codev{GameThread}:100=7
+com.tencent.tmgp.codev{RenderThread}:100=2-4
+com.tencent.tmgp.codev{NativeThread}:100=2-4
+com.tencent.tmgp.codev:100=2-6
 
 # BlueArchive(GLO)
 com.nexon.bluearchive{xon.bluearchive}=7
@@ -315,11 +315,11 @@ abc.ningban.gameloades{Thread-*}=5-6
 abc.ningban.gameloades=2-6
 
 # 洛克王国
-com.tencent.nrc{GameThread}=7
-com.tencent.nrc{RHIThread}=2-6
-com.tencent.nrc{RenderThread*}=2-4
-com.tencent.nrc{TaskGraphHP*}=2-4
-com.tencent.nrc=2-6
+com.tencent.nrc{GameThread}:100=7
+com.tencent.nrc{RHIThread}:100=2-6
+com.tencent.nrc{RenderThread*}:100=2-4
+com.tencent.nrc{TaskGraphHP*}:100=2-4
+com.tencent.nrc:100=2-6
 
 # 决胜巅峰
 com.dfjz.moba.kuaishou{UnityMain}=7

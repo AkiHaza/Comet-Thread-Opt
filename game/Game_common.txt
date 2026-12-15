@@ -199,10 +199,10 @@ com.tencent.tmgp.supercell.brawlstars{Thread-*}=p-core
 com.tencent.tmgp.supercell.brawlstars=e-core,p-core
 
 # 无畏契约
-com.tencent.tmgp.codev{GameThread}=hp-core
-com.tencent.tmgp.codev{RenderThread}=p-core
-com.tencent.tmgp.codev{NativeThread}=p-core
-com.tencent.tmgp.codev=e-core,p-core
+com.tencent.tmgp.codev{GameThread}:100=hp-core
+com.tencent.tmgp.codev{RenderThread}:100=p-core
+com.tencent.tmgp.codev{NativeThread}:100=p-core
+com.tencent.tmgp.codev:100=e-core,p-core
 
 # BlueArchive(GLO)
 com.nexon.bluearchive{xon.bluearchive}=hp-core
@@ -308,11 +308,11 @@ abc.ningban.gameloades{Thread-*}=e-core
 abc.ningban.gameloades=e-core,p-core
 
 # 洛克王国
-com.tencent.nrc{GameThread}=hp-core
-com.tencent.nrc{RHIThread}=p-core
-com.tencent.nrc{RenderThread*}=p-core
-com.tencent.nrc{TaskGraphHP*}=p-core
-com.tencent.nrc=e-core,p-core
+com.tencent.nrc{GameThread}:100=hp-core
+com.tencent.nrc{RHIThread}:100=p-core
+com.tencent.nrc{RenderThread*}:100=p-core
+com.tencent.nrc{TaskGraphHP*}:100=p-core
+com.tencent.nrc:100=e-core,p-core
 
 # 决胜巅峰
 com.dfjz.moba.kuaishou{UnityMain}=hp-core
