@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f2f2f7">
+<title>AppOpt</title>
+<style>
+:root{--bg:#f2f2f7;--card:#fff;--fg:#1c1c1e;--sub:#8e8e93;--blue:#007aff;--orange:#ff9500;--red:#ff3b30;--border:rgba(0,0,0,.08);--font:system-ui,-apple-system,"PingFang SC",sans-serif;--mono:'SF Mono',Consolas,monospace;--r-md:16px;--sh:0 1px 2px rgba(0,0,0,.04),0 4px 16px rgba(0,0,0,.05);--max-w:760px}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{font-family:var(--font);background:var(--bg);color:var(--fg);font-size:14px;-webkit-tap-highlight-color:transparent;height:100dvh;overflow:hidden}
+button{cursor:pointer;border:none;font-family:inherit;background:none;color:inherit}
+.app{position:relative;max-width:var(--max-w);margin:0 auto;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+@media(max-width:760px){.app{width:100%}}
+.main{flex:1;overflow:hidden}
+.panel{height:100%;overflow:auto;padding:12px 12px 24px;-webkit-overflow-scrolling:touch}
+@keyframes fadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.card,.grp{background:var(--card);border-radius:var(--r-md);margin-bottom:12px;box-shadow:var(--sh);animation:fadeUp .15s ease both}
+.card{padding:16px}
+.card-title{font-size:13px;color:var(--sub);margin-bottom:12px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;font-size:14px}
+.row+.row{border-top:1px solid var(--border)}
+.row .label{color:var(--sub);flex-shrink:0}
+.row .value{font-weight:600;text-align:right;word-break:break-all}
+.mono{font-family:var(--mono);font-size:13px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:var(--bg);border-radius:12px;padding:12px 8px;text-align:center}
+.stat .num{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .lbl{font-size:12px;color:var(--sub);margin-top:2px}
+.chip{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;font-family:var(--mono);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip.e{background:rgba(52,199,89,.15);color:#248a3d}
+.chip.p{background:rgba(0,122,255,.13);color:#0062cc}
+.chip.h{background:rgba(175,82,222,.15);color:#8944ab}
+.chip.c{background:rgba(142,142,147,.16);color:#636366}
+.tabbar,.navbar{background:rgba(255,255,255,.85);backdrop-filter:blur(20px) saturate(1.6);-webkit-backdrop-filter:blur(20px) saturate(1.6)}
+.tabbar{display:flex;height:56px;border-top:1px solid var(--border);flex-shrink:0;padding-bottom:env(safe-area-inset-bottom)}
+.tab{flex:1;color:var(--sub);font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;transition:color .15s}
+.tab svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}
+.tab.active{color:var(--blue)}
+.tab.active svg{transform:translateY(-1px) scale(1.08)}
+@media(orientation:landscape){.app{flex-direction:row}.tabbar{flex-direction:column;height:100%;width:64px;border-top:none;border-right:1px solid var(--border);order:-1;justify-content:center;padding-bottom:0}.tab{flex:1;max-height:64px}}
+.bar{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px}
+#r-filter{flex:1;min-width:0;width:auto;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:8px 12px;font-size:13px;color:var(--fg);outline:none;font-family:inherit}
+#r-filter:focus{border-color:var(--blue)}
+.btn{background:var(--blue);color:#fff;padding:8px 14px;border-radius:999px;font-size:13px;font-weight:500;transition:transform .12s,opacity .12s}
+.btn:active{transform:scale(.94);opacity:.8}
+.btn-outline{background:none;color:var(--sub);border:1px solid var(--border);padding:8px 14px;border-radius:999px;font-size:14px}
+.btn-outline:active{opacity:.6}
+.grp{margin-bottom:10px;overflow:hidden}
+.grp-head{display:flex;align-items:center;gap:8px;padding:13px 14px;cursor:pointer;user-select:none;-webkit-user-select:none;transition:background .15s}
+.grp-head:active{background:rgba(0,0,0,.03)}
+.chev{width:16px;height:16px;stroke:var(--sub);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .16s;flex-shrink:0}
+.grp.open .chev{transform:rotate(90deg)}
+.grp-name{flex:1;min-width:0;word-break:break-all;font-weight:600;font-size:14px}
+.grp-count{font-size:11px;color:var(--sub);background:var(--bg);border-radius:999px;padding:2px 8px;flex-shrink:0}
+.grp-body{display:grid;grid-template-rows:0fr;transition:grid-template-rows .16s ease}
+.grp.open .grp-body{grid-template-rows:1fr}
+.grp-inner{overflow:hidden}
+.rule-row{display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid var(--border)}
+.rule-name{flex:1;min-width:0;word-break:break-all;font-size:13px}
+.rule-sub{color:var(--sub);font-size:12px}
+.rule-add{display:flex;align-items:center;justify-content:center;gap:4px;margin:10px 14px;padding:9px 0;border:1px dashed var(--border);border-radius:10px;color:var(--sub);font-size:13px;width:calc(100% - 28px)}
+.rule-add:active{opacity:.5}
+.rule-add svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round}
+.icon-btn{padding:6px;border-radius:8px;color:var(--sub);display:flex;transition:transform .12s,background .12s}
+.icon-btn.danger{color:var(--red)}
+.icon-btn:active{transform:scale(.85);background:rgba(0,0,0,.06)}
+.icon-btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.empty{padding:48px 20px;text-align:center;color:var(--sub);font-size:13px;line-height:1.8}
+.field{display:flex;gap:8px;align-items:center}
+.field input,.modal input{background:var(--bg);border:1px solid transparent;border-radius:10px;padding:9px 12px;font-size:14px;outline:none;font-family:inherit;color:var(--fg);transition:border-color .15s,background .15s}
+.field input{flex:1;min-width:0}
+.field .btn{flex-shrink:0}
+.hint{font-size:12px;color:var(--sub);margin-top:8px;line-height:1.5;word-break:break-all}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes popIn{from{opacity:0;transform:scale(.94) translateY(8px)}to{opacity:1;transform:none}}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;z-index:100;animation:fadeIn .12s}
+.modal{background:var(--card);border-radius:18px;padding:20px;width:90%;max-width:320px;max-height:88vh;overflow:auto;animation:popIn .16s cubic-bezier(.2,1.1,.4,1)}
+.modal h3{font-size:16px;margin-bottom:14px;text-align:center}
+.modal input{width:100%;margin-bottom:10px}
+.modal input[readonly]{background:var(--card);color:var(--sub)}
+.field input:focus,.modal input:focus{border-color:var(--blue);background:#fff}
+.modal-actions{display:flex;gap:8px;margin-top:6px}
+.modal-actions button{flex:1;padding:9px 0;border-radius:999px;font-size:14px}
+.core-chips{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.core-chips button{padding:7px 12px;border-radius:999px;font-size:12px;background:rgba(118,118,128,.12);transition:all .15s}
+.core-chips button.on{background:var(--blue);color:#fff;font-weight:600;transform:scale(1.05)}
+.sg-wrap{position:relative}
+.sg-box{position:absolute;left:0;right:0;top:calc(100% + 4px);background:var(--card);border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.18);max-height:172px;overflow:auto;touch-action:pan-y;z-index:10;animation:fadeIn .1s}
+.sg-item{padding:9px 12px;font-size:13px;word-break:break-all}
+.sg-item.hl,.sg-item:active{background:rgba(0,122,255,.08)}
+.tree-row{margin-bottom:12px}
+.tree-row.branch{border-left:2px solid rgba(0,122,255,.25);padding-left:10px}
+.tr-head{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.tr-head input{flex:1;width:auto;min-width:0;margin-bottom:0}
+.tr-tag{font-size:12px;font-weight:600;color:var(--fg)}
+.tr-sub{font-size:11px;color:var(--sub)}
+#mr-rows .core-chips{margin-bottom:6px}
+#mr-rows .rr-custom{margin-bottom:0}
+#mr-addrow{width:100%;margin:0 0 4px}
+#toast{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.75);color:#fff;padding:10px 20px;border-radius:12px;font-size:14px;z-index:200;opacity:0;transition:opacity .15s;pointer-events:none;max-width:80vw;word-break:break-all}
+#toast.show{opacity:1}
+.entry{display:flex;width:100%;align-items:center;gap:8px;padding:11px 0;font-size:14px}
+.entry svg{margin-left:auto;width:14px;height:14px;stroke:var(--sub);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.entry:active{opacity:.5}
+.page{position:absolute;inset:0;background:var(--bg);z-index:50;display:flex;flex-direction:column;transform:translateX(100%);transition:transform .18s ease;pointer-events:none}
+.page.show{transform:none;pointer-events:auto}
+.navbar{display:flex;align-items:center;justify-content:center;position:relative;height:44px;flex-shrink:0;border-bottom:1px solid var(--border)}
+.nav-title{font-size:16px;font-weight:600}
+.back{position:absolute;left:6px;top:0;height:100%;display:flex;align-items:center;gap:2px;color:var(--blue);font-size:15px;padding:0 8px}
+.back svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.back:active{opacity:.5}
+.page .panel{flex:1;overflow:auto}
+.hero{text-align:center;padding:24px 16px}
+.logo{width:72px;height:72px;border-radius:18px;background:linear-gradient(135deg,#EFFFFE,#0ABBB5);display:flex;align-items:center;justify-content:center;margin:0 auto 10px;box-shadow:0 8px 20px rgba(10,187,181,.3)}
+.logo svg{width:40px;height:40px;stroke:#fff;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.hero .name{font-size:20px;font-weight:700}
+.hero .ver{font-size:13px;color:var(--sub);margin-top:2px;font-family:var(--mono)}
+.text{font-size:13px;line-height:1.8;color:#3a3a3c;word-break:break-all}
+.text ol{padding-left:18px;display:grid;gap:4px}
+.qrs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.qr{display:grid;gap:8px}
+.qr>svg{width:100%;height:auto;display:block;border-radius:8px}
+.qr .btn{width:100%;padding:8px 0}
+.btn-wx{background:#07c160}
+#page-donate .logo{background:linear-gradient(135deg,#ff9a9e,#ff5e7e)}
+#page-donate .logo svg{fill:#fff;stroke:none}
+</style>
+</head>
+<body>
+<div class="app">
+<main class="main">
+
+<section id="tab-status" class="panel">
+<div class="card">
+<div class="card-title">运行状态</div>
+<div class="row"><span class="label">运行时长</span><span class="value" id="s-up">-</span></div>
+<div class="row"><span class="label">版本</span><span class="value" id="s-ver">-</span></div>
+</div>
+<div class="card">
+<div class="card-title">规则</div>
+<div class="grid2">
+<div class="stat"><div class="num" id="s-rules">0</div><div class="lbl">规则数量</div></div>
+<div class="stat"><div class="num" id="s-pkgs">0</div><div class="lbl">覆盖应用</div></div>
+</div>
+<div class="hint" id="s-pf" hidden style="color:var(--orange)"></div>
+</div>
+<div class="card">
+<div class="card-title">进程</div>
+<div class="grid2">
+<div class="stat"><div class="num" id="s-hit">0</div><div class="lbl">命中应用</div></div>
+<div class="stat"><div class="num" id="s-threads">0</div><div class="lbl">绑定线程</div></div>
+<div class="stat"><div class="num" id="s-procs">0</div><div class="lbl">系统进程</div></div>
+<div class="stat"><div class="num" id="s-cores">0</div><div class="lbl">CPU 核心</div></div>
+</div>
+</div>
+<div class="card" id="s-card-cores">
+<div class="card-title">核心分层</div>
+<div class="row"><span class="label">e-core 小核</span><span class="chip e" id="s-ecore">-</span></div>
+<div class="row" id="s-row-pcore"><span class="label">p-core 中核</span><span class="chip p" id="s-pcore">-</span></div>
+<div class="row"><span class="label">hp-core 大核</span><span class="chip h" id="s-hcore">-</span></div>
+<div class="row"><span class="label">全部核心</span><span class="chip c" id="s-all">-</span></div>
+</div>
+<div class="card">
+<div class="card-title">支持</div>
+<button class="entry" id="s-donate">支持开发<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+</div>
+</section>
+
+<section id="tab-rules" class="panel" hidden>
+<div class="bar">
+<input id="r-filter" placeholder="共 0 个应用">
+<button class="btn" id="r-add">＋ 添加</button>
+</div>
+<div id="r-list"></div>
+</section>
+
+<section id="tab-settings" class="panel" hidden>
+<div class="card">
+<div class="card-title">扫描参数</div>
+<div class="field"><input id="c-interval" type="number" min="1" max="3600"><button class="btn" id="c-interval-save">保存</button></div>
+<div class="hint">每隔多少秒扫描一次 /proc，检查新进程和线程（1–3600 秒）</div>
+</div>
+<div class="card">
+<div class="card-title">cpuset</div>
+<div class="field"><input id="c-cpuset"><button class="btn" id="c-cpuset-save">保存</button></div>
+<div class="hint">BASE_CPUSET 目录名（当前<span id="c-cpuset-on">未知</span>），修改后规则将重建亲和性目录并重新加载</div>
+</div>
+<div class="card">
+<div class="card-title">规则配置文件</div>
+<div class="field"><input id="c-file"><button class="btn" id="c-file-save">保存</button></div>
+<div class="hint">修改后立即迁移监听并加载新文件，原文件保留</div>
+</div>
+<div class="card">
+<div class="card-title">关于</div>
+<button class="entry" id="c-about">关于 AppOpt<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+<button class="entry" id="c-donate">支持开发<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+</div>
+
+</section>
+
+</main>
+<nav class="tabbar">
+<button class="tab active" data-tab="status"><svg viewBox="0 0 24 24"><path d="M4 16a8 8 0 0 1 16 0"/><path d="M12 16L16 12"/><circle cx="12" cy="16" r="1.2" fill="currentColor" stroke="none"/><path d="M6 20h12"/></svg>状态</button>
+<button class="tab" data-tab="rules"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1" fill="currentColor" stroke="none"/></svg>规则</button>
+<button class="tab" data-tab="settings"><svg viewBox="0 0 24 24"><path d="M5 21V9M12 21V3M19 21v-8"/><circle cx="5" cy="6" r="2"/><circle cx="12" cy="9" r="2"/><circle cx="19" cy="10" r="2"/></svg>设置</button>
+</nav>
+
+<section id="page-about" class="page">
+<div class="navbar">
+<button class="back" id="about-back"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>设置</button>
+<span class="nav-title">关于</span>
+</div>
+<div class="panel">
+<div class="card hero">
+<div class="logo"><svg viewBox="0 0 24 24"><path d="M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2"/><rect x="7" y="7" width="10" height="10" rx="2"/></svg></div>
+<div class="name">AppOpt</div>
+<div class="ver" id="a-ver">v?</div>
+</div>
+<div class="card">
+<div class="card-title">简介</div>
+<p class="text">AppOpt 是一款 Android 应用 CPU 亲和性管理工具。基于规则配置文件，将指定应用的进程与线程绑定到合适的 CPU 核心（小核省电、大核高性能），配置保存后即时热加载，无需重启应用。</p>
+</div>
+<div class="card">
+<div class="card-title">使用说明</div>
+<div class="text"><ol>
+<li>规则页点击「添加」，输入应用包名，可同时配置包级默认（可选）与多条线程规则后一次保存</li>
+<li>设置页可修改检查间隔、cpuset 目录名和配置文件路径</li>
+<li>配置文件也可直接手工编辑，保存后自动热加载</li>
+<li>更多规则编写说明参考官网文档</li>
+</ol></div>
+</div>
+<div class="card">
+<div class="card-title">作者</div>
+<div class="row"><span class="label">作者</span><span class="value">Suto</span></div>
+<div class="row"><span class="label">主页</span><span class="value mono">http://appopt.suto.top</span></div>
+</div>
+</div>
+</section>
+
+<section id="page-donate" class="page">
+<div class="navbar">
+<button class="back" id="donate-back"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>返回</button>
+<span class="nav-title">支持开发</span>
+</div>
+<div class="panel">
+<div class="card hero">
+<div class="logo"><svg viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-9.4-9C1 7.6 3 4.5 6.2 4.5c2 0 3.6 1.1 4.4 2.7l1.4 2.4 1.4-2.4c.8-1.6 2.4-2.7 4.4-2.7 3.2 0 5.2 3.1 3.6 7-1.9 4.4-9.4 9-9.4 9z" fill="#fff" stroke="none"/></svg></div>
+<div class="name">请作者喝杯咖啡</div>
+<div class="ver">你的支持是 AppOpt 持续更新的动力</div>
+</div>
+<div class="card">
+<div class="card-title">捐赠方式</div>
+<div class="qrs">
+<div class="qr"><svg viewBox="0 0 41 41"><path fill="#fff" d="M0 0h41v41H0z"/><path stroke="#000" d="M4 4.5h7m2 0h2m1 0h1m1 0h1m3 0h2m3 0h1m2 0h7M4 5.5h1m5 0h1m2 0h3m3 0h1m2 0h1m1 0h2m2 0h1m1 0h1m5 0h1M4 6.5h1m1 0h3m1 0h1m1 0h1m2 0h1m2 0h2m4 0h3m3 0h1m1 0h3m1 0h1M4 7.5h1m1 0h3m1 0h1m1 0h4m6 0h2m1 0h1m1 0h1m2 0h1m1 0h3m1 0h1M4 8.5h1m1 0h3m1 0h1m1 0h1m3 0h1m1 0h4m2 0h1m2 0h2m1 0h1m1 0h3m1 0h1M4 9.5h1m5 0h1m1 0h4m1 0h2m2 0h1m1 0h1m1 0h1m2 0h1m1 0h1m5 0h1M4 10.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M12 11.5h1m7 0h1m2 0h4m1 0h1M4 12.5h1m1 0h5m6 0h2m1 0h2m1 0h1m2 0h1m1 0h1m1 0h5M4 13.5h1m1 0h1m1 0h2m6 0h2m3 0h1m1 0h2m1 0h2m2 0h2m1 0h2m1 0h1M4 14.5h5m1 0h3m1 0h1m1 0h4m1 0h1m2 0h1m1 0h1m2 0h1m2 0h1m1 0h2M7 15.5h2m3 0h2m1 0h1m1 0h1m2 0h5m3 0h2m2 0h4M4 16.5h1m1 0h7m1 0h1m3 0h3m2 0h4m2 0h1m2 0h2m1 0h1M6 17.5h1m1 0h2m1 0h1m2 0h2m1 0h1m1 0h1m2 0h1m2 0h1m1 0h2m1 0h1m2 0h1m1 0h2M4 18.5h1m1 0h2m1 0h3m3 0h1m3 0h2m3 0h2m2 0h3m3 0h2M4 19.5h2m2 0h1m2 0h1m4 0h4m2 0h1m2 0h1m1 0h5m1 0h2M7 20.5h2m1 0h1m1 0h1m6 0h3m4 0h4m1 0h2m3 0h1M8 21.5h2m2 0h4m1 0h1m5 0h3m1 0h1m1 0h3m1 0h4M5 22.5h2m3 0h2m6 0h3m1 0h1m1 0h2m2 0h2m1 0h2m1 0h2M4 23.5h2m1 0h2m3 0h1m2 0h2m1 0h2m3 0h1m1 0h3m1 0h6m1 0h1M5 24.5h1m2 0h1m1 0h2m1 0h2m1 0h3m3 0h1m2 0h1m1 0h3m2 0h2m2 0h1M4 25.5h2m5 0h1m3 0h1m3 0h2m3 0h4m1 0h3m1 0h2m1 0h1M4 26.5h1m5 0h1m3 0h1m1 0h1m1 0h1m2 0h3m1 0h1m2 0h1m2 0h5M4 27.5h1m1 0h2m1 0h1m4 0h1m2 0h1m2 0h1m2 0h4m1 0h2m1 0h5M4 28.5h1m1 0h2m2 0h5m3 0h1m1 0h2m1 0h1m2 0h7m2 0h2M12 29.5h1m1 0h4m3 0h1m1 0h2m1 0h1m1 0h1m3 0h1m1 0h3M4 30.5h7m4 0h1m1 0h5m4 0h3m1 0h1m1 0h1m1 0h2M4 31.5h1m5 0h1m1 0h1m1 0h1m1 0h2m1 0h1m1 0h4m3 0h1m3 0h3m1 0h1M4 32.5h1m1 0h3m1 0h1m1 0h1m3 0h1m1 0h3m2 0h4m1 0h6m1 0h2M4 33.5h1m1 0h3m1 0h1m1 0h4m2 0h2m1 0h2m6 0h1m2 0h2m2 0h1M4 34.5h1m1 0h3m1 0h1m1 0h3m1 0h1m2 0h2m1 0h1m1 0h2m2 0h4m2 0h1M4 35.5h1m5 0h1m4 0h5m2 0h1m2 0h2m2 0h1m2 0h3M4 36.5h7m1 0h1m1 0h1m3 0h5m4 0h2m1 0h2m3 0h1"/></svg><button class="btn" id="donate-ali">打开支付宝</button></div>
+<div class="qr"><svg viewBox="0 0 45 45"><path fill="#fff" d="M0 0h45v45H0z"/><path stroke="#000" d="M4 4.5h7m1 0h1m1 0h2m1 0h3m1 0h1m1 0h3m2 0h3m3 0h7M4 5.5h1m5 0h1m1 0h2m1 0h1m1 0h2m1 0h4m4 0h3m3 0h1m5 0h1M4 6.5h1m1 0h3m1 0h1m1 0h1m1 0h2m2 0h2m2 0h2m1 0h1m1 0h1m1 0h3m2 0h1m1 0h3m1 0h1M4 7.5h1m1 0h3m1 0h1m2 0h1m1 0h4m1 0h1m7 0h3m1 0h1m1 0h1m1 0h3m1 0h1M4 8.5h1m1 0h3m1 0h1m1 0h2m1 0h2m1 0h1m1 0h1m2 0h1m1 0h2m2 0h1m1 0h2m1 0h1m1 0h3m1 0h1M4 9.5h1m5 0h1m2 0h3m1 0h1m6 0h4m2 0h1m1 0h1m1 0h1m5 0h1M4 10.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M13 11.5h1m1 0h2m1 0h5m3 0h1m1 0h4M4 12.5h1m2 0h8m1 0h2m5 0h1m1 0h1m1 0h1m1 0h5m2 0h1m1 0h3M5 13.5h5m1 0h2m2 0h1m4 0h1m1 0h1m7 0h1m2 0h1m1 0h5M10 14.5h2m3 0h1m1 0h5m1 0h2m2 0h1m1 0h1m1 0h1m2 0h1m1 0h1m1 0h1m1 0h1M4 15.5h1m2 0h1m1 0h1m4 0h1m1 0h1m1 0h1m1 0h5m2 0h2m3 0h2m2 0h5M6 16.5h3m1 0h2m1 0h5m1 0h2m3 0h2m1 0h1m4 0h4m1 0h3M7 17.5h1m3 0h3m1 0h2m3 0h1m1 0h2m3 0h7m2 0h1m2 0h1M5 18.5h1m2 0h1m1 0h4m3 0h1m1 0h1m2 0h3m1 0h1m1 0h1m1 0h3m1 0h7M4 19.5h1m4 0h1m3 0h3m1 0h3m3 0h1m3 0h2m5 0h1m1 0h1m1 0h1m1 0h1M5 20.5h1m1 0h1m2 0h3m3 0h3m2 0h4m3 0h1m2 0h1m2 0h2m2 0h1m1 0h1M4 21.5h5m2 0h2m1 0h1m1 0h1m4 0h1m7 0h3m1 0h1m1 0h1m1 0h2M6 22.5h2m2 0h2m3 0h4m1 0h1m2 0h1m3 0h2m1 0h2m1 0h2m1 0h1m3 0h1M4 23.5h3m1 0h2m1 0h1m1 0h2m2 0h1m1 0h2m6 0h3m1 0h2m1 0h4m1 0h1M4 24.5h1m2 0h2m1 0h1m3 0h2m1 0h2m1 0h2m1 0h1m1 0h1m7 0h2m1 0h2m1 0h2M6 25.5h3m2 0h1m2 0h4m3 0h3m7 0h1m2 0h1m1 0h1m2 0h1M7 26.5h2m1 0h6m3 0h2m3 0h1m1 0h4m1 0h1m2 0h1m2 0h2m1 0h1M5 27.5h1m1 0h2m2 0h1m1 0h2m1 0h1m3 0h1m1 0h3m3 0h1m2 0h1m2 0h2m2 0h1m1 0h1M5 28.5h1m1 0h1m2 0h1m1 0h1m1 0h6m1 0h1m3 0h1m1 0h1m2 0h3m1 0h2m1 0h1m1 0h1M4 29.5h1m1 0h1m2 0h1m1 0h3m2 0h2m4 0h1m1 0h3m2 0h2m1 0h1m1 0h1m1 0h4M4 30.5h2m1 0h1m1 0h2m1 0h2m1 0h1m2 0h2m1 0h4m3 0h1m2 0h2m1 0h1m1 0h1m2 0h2M4 31.5h1m4 0h1m1 0h5m1 0h1m2 0h1m1 0h1m4 0h2m2 0h1m1 0h1m1 0h1m2 0h1M4 32.5h1m1 0h1m1 0h1m1 0h1m2 0h1m2 0h1m2 0h1m4 0h5m2 0h6m1 0h2M12 33.5h1m1 0h2m1 0h1m1 0h1m1 0h2m1 0h1m1 0h1m2 0h4m3 0h2m2 0h1M4 34.5h7m1 0h1m1 0h1m2 0h9m1 0h1m1 0h1m1 0h2m1 0h1m1 0h1m3 0h1M4 35.5h1m5 0h1m1 0h4m1 0h1m5 0h1m2 0h1m1 0h2m1 0h2m3 0h1m3 0h1M4 36.5h1m1 0h3m1 0h1m1 0h1m2 0h3m1 0h2m1 0h3m2 0h1m3 0h7m1 0h1M4 37.5h1m1 0h3m1 0h1m1 0h3m10 0h1m5 0h4m3 0h1m1 0h1M4 38.5h1m1 0h3m1 0h1m4 0h1m1 0h1m4 0h1m3 0h2m2 0h4m1 0h4m1 0h1M4 39.5h1m5 0h1m2 0h3m2 0h2m1 0h4m1 0h3m1 0h2m1 0h8M4 40.5h7m1 0h1m1 0h3m1 0h1m3 0h3m2 0h1m2 0h1m1 0h2m3 0h2m1 0h1"/></svg><button class="btn btn-wx" disabled>微信扫一扫</button></div>
+</div>
+</div>
+</div>
+</section>
+
+</div>
+
+<div id="modal-rule" class="modal-bg" hidden>
+<div class="modal">
+<h3 id="mr-title">添加应用</h3>
+<div class="sg-wrap"><input id="mr-pkg" placeholder="输入应用包名"><div class="sg-box" id="sg-pkg" hidden></div></div>
+<div id="mr-rows"></div>
+<button class="rule-add" id="mr-addrow" hidden>＋ 线程规则</button>
+<div class="modal-actions">
+<button class="btn-outline" id="mr-cancel">取消</button>
+<button class="btn" id="mr-save">保存</button>
+</div>
+</div>
+</div>
+
+<div id="modal-confirm" class="modal-bg" hidden>
+<div class="modal">
+<h3 id="mc-title">删除规则</h3>
+<p class="hint" id="mc-msg" style="text-align:center;font-size:13px;color:var(--fg)"></p>
+<div class="modal-actions">
+<button class="btn-outline" id="mc-cancel">取消</button>
+<button class="btn" id="mc-ok" style="background:var(--red)">删除</button>
+</div>
+</div>
+</div>
+
+<div id="toast"></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function fmtUp(s){s=+s||0;const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d>0?d+'天'+h+'小时':h>0?h+'小时'+m+'分':m>0?m+'分':'刚刚'}
+async function api(path,body){
+  const opts=body!==undefined?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+  const r=await fetch(path,opts);
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.err||('HTTP '+r.status));
+  return d;
+}
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._tm);t._tm=setTimeout(()=>t.classList.remove('show'),1600)}
+
+let activeTab='status',statTimer=null;
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
+  const t=b.dataset.tab;
+  if(t===activeTab)return;
+  activeTab=t;
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x===b));
+  ['status','rules','settings'].forEach(n=>$('tab-'+n).hidden=n!==t);
+  if(t==='status')startStat();else stopStat();
+  if(t==='rules')loadRules();
+  if(t==='settings')loadCfg();
+});
+
+function startStat(){stopStat();refreshStat();statTimer=setInterval(refreshStat,3000)}
+function stopStat(){if(statTimer){clearInterval(statTimer);statTimer=null}}
+async function refreshStat(){
+  if(document.hidden)return;
+  try{
+    const d=await api('/api/status');
+    $('s-up').textContent=fmtUp(d.uptime);
+    $('s-ver').textContent='v'+(d.version||'?');
+    $('s-rules').textContent=d.rules;
+    $('s-pkgs').textContent=d.pkgs;
+    const pf=+d.parse_fail||0;
+    $('s-pf').hidden=!pf;
+    $('s-pf').textContent=pf?pf+' 行规则因格式无效被跳过，请检查配置文件':'';
+    $('s-hit').textContent=d.hit_pkgs;
+    $('s-threads').textContent=d.threads;
+    $('s-procs').textContent=d.total_procs;
+    $('s-cores').textContent=d.cores;
+    $('s-ecore').textContent=d.e_core||'无';
+    $('s-pcore').textContent=d.p_core||'无';
+    $('s-hcore').textContent=d.hp_core||'无';
+    $('s-all').textContent=d.all_core||'-';
+    topoCores=topoOf(d);
+    const vis=semanticVisible();
+    $('s-card-cores').hidden=!vis.length;
+    $('s-row-pcore').hidden=!vis.includes('p-core');
+  }catch(e){}
+}
+
+let rulesData=[];
+function chipCls(s){return s==='e-core'?'e':s==='p-core'?'p':s==='hp-core'?'h':'c'}
+function chipHtml(s){return `<span class="chip ${chipCls(s)}">${esc(s)}</span>`}
+const ICO_EDIT='<svg viewBox="0 0 24 24"><path d="M17 3l4 4L8 20l-5 1 1-5z"/></svg>';
+const ICO_TRASH='<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m-8 0l1 13h8l1-13"/></svg>';
+async function loadRules(){
+  fetchTopo();
+  try{
+    const d=await api('/api/rules');
+    rulesData=d.rules||[];
+    renderRules();
+  }catch(e){toast(e.message)}
+}
+function grpInner(g,gi){
+  return `
+<div class="grp-head">
+<svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+<span class="grp-name">${esc(g.pkg)}</span>
+<span class="grp-count">${g.items.length}</span>
+<button class="icon-btn" data-editapp="${gi}" title="编辑应用">${ICO_EDIT}</button>
+<button class="icon-btn danger" data-delpkg="${gi}" title="删除该应用全部规则">${ICO_TRASH}</button>
+</div>
+<div class="grp-body"><div class="grp-inner">
+${g.items.map((it,ii)=>`
+<div class="rule-row">
+<span class="rule-name">${it.thread?esc(it.thread):'<span class="rule-sub">包级默认</span>'}</span>
+${chipHtml(it.spec)}
+<button class="icon-btn" data-edit="${gi}:${ii}" title="${it.thread?'编辑线程规则':'编辑包级规则'}">${ICO_EDIT}</button>
+<button class="icon-btn danger" data-del="${gi}:${ii}" title="删除">${ICO_TRASH}</button>
+</div>`).join('')}
+<button class="rule-add" data-addthread="${gi}"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>添加线程规则</button>
+</div></div>`;
+}
+function renderRules(){
+  const f=$('r-filter').value.trim().toLowerCase();
+  const idx=rulesData.map((g,gi)=>gi).filter(gi=>!f||rulesData[gi].pkg.toLowerCase().includes(f));
+  $('r-filter').placeholder=f?`匹配 ${idx.length}/${rulesData.length} 个应用`:`共 ${rulesData.length} 个应用`;
+  const box=$('r-list');
+  const shown=new Set(idx);
+  const live=new Map([...box.querySelectorAll('.grp')].map(el=>[el.dataset.pkg,el]));
+  const pkgs=new Set(rulesData.map(g=>g.pkg));
+  let ref=box.firstChild;
+  rulesData.forEach((g,gi)=>{
+    let el=live.get(g.pkg);
+    if(!el){el=document.createElement('div');el.className='grp';el.dataset.pkg=g.pkg}
+    el.innerHTML=grpInner(g,gi);
+    el.hidden=!shown.has(gi);
+    if(el!==ref)box.insertBefore(el,ref);
+    ref=el.nextSibling;
+  });
+  live.forEach((el,p)=>{if(!pkgs.has(p))el.remove()});
+  let tip=box.querySelector('.empty');
+  if(!idx.length){
+    if(!tip){tip=document.createElement('div');tip.className='empty';box.appendChild(tip)}
+    tip.innerHTML=f?'无匹配应用':'暂无规则<br>点击右上角「添加」创建第一条规则';
+  }else tip?.remove();
+}
+$('r-filter').addEventListener('input',renderRules);
+$('r-list').addEventListener('click',e=>{
+  const ea=e.target.closest('[data-editapp]');
+  if(ea){openRuleModal('edit-app',+ea.dataset.editapp);return}
+  const dp=e.target.closest('[data-delpkg]');
+  if(dp){delPkg(+dp.dataset.delpkg);return}
+  const at=e.target.closest('[data-addthread]');
+  if(at){openRuleModal('add-thread',+at.dataset.addthread);return}
+  const head=e.target.closest('.grp-head');
+  if(head){head.parentElement.classList.toggle('open');return}
+  const eb=e.target.closest('[data-edit]');
+  if(eb){
+    const [gi,ii]=eb.dataset.edit.split(':').map(Number);
+    openRuleModal(rulesData[gi].items[ii].thread?'edit-thread':'edit-pkg',gi,ii);
+    return;
+  }
+  const db=e.target.closest('[data-del]');
+  if(db){const [gi,ii]=db.dataset.del.split(':').map(Number);delRule(gi,ii)}
+});
+
+const CORE_KEYS=['e-core','p-core','hp-core'];
+let topoCores=null;
+const topoOf=d=>({e:d.e_core||'',p:d.p_core||'',hp:d.hp_core||''});
+async function fetchTopo(){
+  if(!topoCores)try{const d=await api('/api/status');topoCores=topoOf(d)}catch(e){}
+}
+function semanticVisible(){
+  if(!topoCores)return CORE_KEYS;
+  const t=topoCores,multi=t.e&&t.hp&&t.e!==t.hp;
+  return CORE_KEYS.filter(k=>multi&&(k!=='p-core'||(t.p&&t.p!==t.e&&t.p!==t.hp)));
+}
+function parseSpec(spec){
+  const vis=semanticVisible();
+  const parts=spec.split(',').map(s=>s.trim()).filter(Boolean);
+  const sem=parts.filter(p=>CORE_KEYS.includes(p)&&vis.includes(p));
+  if(spec==='all-core')return{sem:vis,all:true};
+  if(parts.length&&sem.length===parts.length)return{sem};
+  return{custom:true,customVal:spec};
+}
+const mkRow=o=>({thread:'',sem:[],all:false,custom:false,customVal:'',...o});
+function specOf(r){
+  if(r.custom)return r.customVal.trim();
+  if(r.all)return 'all-core';
+  return r.sem.join(',');
+}
+const CHIP_HTML=[['e-core','e-core 小核'],['p-core','p-core 中核'],['hp-core','hp-core 大核'],['all-core','all-core 全部'],['自定义','自定义']]
+  .map(([c,t])=>`<button data-core="${c}" title="${t}">${c}</button>`).join('');
+function applyRowTopo(el){
+  const vis=semanticVisible();
+  el.querySelectorAll('.core-chips button').forEach(b=>{
+    const c=b.dataset.core;
+    b.hidden=c==='自定义'||c==='all-core'?!vis.length:!vis.includes(c);
+  });
+}
+function updateRowChips(el,r){
+  el.querySelectorAll('.core-chips button').forEach(b=>b.classList.toggle('on',b.dataset.core==='自定义'?r.custom:b.dataset.core==='all-core'?r.all:(!r.custom&&!r.all&&r.sem.includes(b.dataset.core))));
+  el.querySelector('.rr-custom').hidden=!r.custom;
+}
+let mrRows=[];
+function renderRows(){
+  const box=$('mr-rows'),tree=isTree();
+  box.innerHTML=mrRows.map((r,i)=>`
+<div class="tree-row${r.pkgRow?'':' branch'}" data-ri="${i}">
+${r.pkgRow
+  ?'<div class="tr-head"><span class="tr-tag">包级默认</span><span class="tr-sub">全部线程 · 可选</span></div>'
+  :`<div class="tr-head sg-wrap"><input class="rr-thread" placeholder="输入线程名" value="${esc(r.thread)}"><div class="sg-box" hidden></div>${tree?`<button class="icon-btn danger rr-del" title="删除该行">${ICO_TRASH}</button>`:''}</div>`}
+<div class="core-chips">${CHIP_HTML}</div>
+<input class="rr-custom" placeholder="CPU 范围，如 0-3,6" value="${esc(r.customVal||'')}" hidden>
+</div>`).join('');
+  mrRows.forEach((r,i)=>{
+    const el=box.children[i];
+    applyRowTopo(el);updateRowChips(el,r);
+    if(!r.pkgRow)suggest_bind(el.querySelector('.rr-thread'),el.querySelector('.sg-box'),{thread:true,onpick:v=>r.thread=v.trim()});
+  });
+}
+$('mr-rows').addEventListener('click',e=>{
+  const del=e.target.closest('.rr-del');
+  if(del){mrRows.splice(+del.closest('[data-ri]').dataset.ri,1);renderRows();return}
+  const b=e.target.closest('.core-chips button');
+  if(!b)return;
+  const el=b.closest('[data-ri]'),r=mrRows[+el.dataset.ri],c=b.dataset.core;
+  if(c==='自定义'){r.custom=!r.custom;r.all=false}
+  else if(c==='all-core'){r.all=!r.all;r.custom=false;if(!r.all)r.sem=[]}
+  else{
+    const base=r.custom||r.all?[]:r.sem;
+    r.sem=base.includes(c)?base.filter(x=>x!==c):[...base,c];
+    r.custom=false;r.all=false;
+  }
+  updateRowChips(el,r);
+});
+$('mr-rows').addEventListener('input',e=>{
+  const r=mrRows[+e.target.closest('[data-ri]')?.dataset.ri];
+  if(!r)return;
+  if(e.target.classList.contains('rr-thread'))r.thread=e.target.value.trim();
+  if(e.target.classList.contains('rr-custom'))r.customVal=e.target.value;
+});
+$('mr-addrow').onclick=()=>{mrRows.push(mkRow({}));renderRows();const m=$('mr-addrow').closest('.modal');m.scrollTop=m.scrollHeight};
+let mrMode='add-pkg',mrOldThread='',mrOldPkg='',mrOldThreads=new Set(),mrHadPkgRule=false;
+const isTree=()=>mrMode==='add-pkg'||mrMode==='edit-app';
+async function openRuleModal(mode,gi,ii){
+  await fetchTopo();
+  mrMode=mode;mrOldThread='';
+  const pkg=$('mr-pkg');
+  const tree=isTree();
+  pkg.readOnly=!tree;
+  pkg.value=mode==='add-pkg'?'':rulesData[gi].pkg;
+  $('mr-addrow').hidden=!tree;
+  if(mode==='add-pkg'){
+    $('mr-title').textContent='添加应用';
+    mrRows=[mkRow({pkgRow:true})];
+  }else if(mode==='edit-app'){
+    $('mr-title').textContent='编辑应用';
+    const g=rulesData[gi];
+    mrOldPkg=g.pkg;
+    mrOldThreads=new Set(g.items.filter(it=>it.thread).map(it=>it.thread));
+    const pkgItem=g.items.find(it=>!it.thread);
+    mrHadPkgRule=!!pkgItem;
+    mrRows=[mkRow({pkgRow:true,...(pkgItem?parseSpec(pkgItem.spec):{})})];
+    for(const it of g.items)if(it.thread)mrRows.push(mkRow({thread:it.thread,...parseSpec(it.spec)}));
+  }else if(mode==='edit-pkg'){
+    $('mr-title').textContent='包级默认规则';
+    mrRows=[mkRow({pkgRow:true,...parseSpec(rulesData[gi].items[ii].spec)})];
+  }else if(mode==='add-thread'){
+    $('mr-title').textContent='添加线程规则';
+    mrRows=[mkRow({})];
+  }else{
+    $('mr-title').textContent='编辑线程规则';
+    mrOldThread=rulesData[gi].items[ii].thread;
+    mrRows=[mkRow({thread:mrOldThread,...parseSpec(rulesData[gi].items[ii].spec)})];
+  }
+  renderRows();
+  $('modal-rule').hidden=false;
+}
+$('r-add').onclick=()=>openRuleModal('add-pkg');
+$('mr-cancel').onclick=()=>$('modal-rule').hidden=true;
+let mrSaving=false;
+$('mr-save').onclick=async()=>{
+  if(mrSaving)return;
+  const pkg=$('mr-pkg').value.trim();
+  if(!$('mr-pkg').readOnly&&!pkg)return toast('请输入应用包名');
+  const jobs=[];
+  for(const r of mrRows){
+    const spec=specOf(r);
+    if(r.pkgRow){if(spec)jobs.push({thread:'',cpus:spec});continue}
+    if(!r.thread&&!spec)continue;
+    if(!r.thread)return toast('请输入线程名');
+    if(!spec)return toast(r.custom?'请输入自定义 CPU 范围，如 0-3':'请选择 CPU 核心');
+    jobs.push({thread:r.thread,cpus:spec});
+  }
+  if(!jobs.length)return toast('请至少配置一条规则');
+  mrSaving=true;
+  try{
+    if(mrMode==='edit-app'){
+      if(pkg!==mrOldPkg)await api('/api/rule/rename',{old:mrOldPkg,new:pkg});
+      // 清理被删的线程行与被清空的包级规则（thread=='' 即包级）
+      const cur=new Set(jobs.map(j=>j.thread));
+      for(const th of mrOldThreads)if(!cur.has(th))await api('/api/rule/del',{pkg,thread:th});
+      if(mrHadPkgRule&&!cur.has(''))await api('/api/rule/del',{pkg,thread:''});
+    }
+    if(mrMode==='edit-thread'&&mrOldThread!==jobs[0].thread)
+      await api('/api/rule/del',{pkg,thread:mrOldThread});
+    for(let i=0;i<jobs.length;i++){
+      const j=jobs[i];
+      try{await api('/api/rule',{pkg,thread:j.thread,cpus:j.cpus})}
+      catch(e){return toast(`第${i+1}条（${j.thread||'包级'}）失败：${e.message}`)}
+    }
+    $('modal-rule').hidden=true;
+    toast('已保存');
+    loadRules();
+  }catch(e){toast(e.message)}
+  finally{mrSaving=false}
+};
+
+function suggest_bind(input, box, opts = {}) {
+  let seq = 0, hl = -1, items = [], tm = null;
+  const hide = () => { seq++; box.dataset.closed = '1'; box.hidden = true; hl = -1; };
+  const render = () => {
+    if (!items.length) { hide(); return; }
+    box.innerHTML = items.map((it, i) => `<div class="sg-item${i === hl ? ' hl' : ''}" data-i="${i}">${esc(it)}</div>`).join('');
+    box.hidden = false;
+    if (hl >= 0) box.children[hl]?.scrollIntoView({ block: 'nearest' });
+  };
+  const fetch_list = async () => {
+    const q = input.value.trim();
+    const pkg = opts.thread ? $('mr-pkg').value.trim() : '';
+    if (!q || (opts.thread && !pkg)) { hide(); return; }
+    const cur = ++seq;
+    box.dataset.closed = '';
+    const body = opts.thread ? { pkg, q } : { q };
+    try {
+      const d = await api('/api/suggest', body);
+      if (cur !== seq || box.dataset.closed) return;
+      items = d.list; hl = -1; render();
+    } catch (e) {}
+  };
+  input.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(fetch_list, 250); });
+  const pick = v => { input.value = v; opts.onpick?.(v); hide(); };
+  input.addEventListener('keydown', e => {
+    if (box.hidden || !items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); hl = (hl + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; render();
+    } else if (e.key === 'Enter' && hl >= 0) {
+      e.preventDefault(); pick(items[hl]);
+    } else if (e.key === 'Escape') hide();
+  });
+  box.addEventListener('click', e => {
+    const it = e.target.closest('.sg-item');
+    if (it) pick(items[+it.dataset.i]);
+  });
+  input.addEventListener('blur', () => setTimeout(() => {
+    if (document.activeElement !== input && !box.hidden) hide();
+  }, 150));
+}
+const sgClose = b => { b.hidden = true; b.dataset.closed = '1'; };
+const closeThreadSuggest = () => document.querySelectorAll('#mr-rows .sg-box:not([hidden])').forEach(sgClose);
+suggest_bind($('mr-pkg'), $('sg-pkg'), { onpick: closeThreadSuggest });
+$('mr-pkg').addEventListener('input', closeThreadSuggest);
+document.addEventListener('pointerdown', e => {
+  if (!e.target.closest('.sg-wrap'))
+    document.querySelectorAll('.sg-box:not([hidden])').forEach(sgClose);
+});
+
+let confirmCb=null;
+function confirmDel(msg,body){
+  $('mc-msg').textContent=msg;
+  confirmCb=async()=>{
+    try{await api('/api/rule/del',body);toast('已删除');loadRules()}
+    catch(e){toast(e.message)}
+  };
+  $('modal-confirm').hidden=false;
+}
+function delRule(gi,ii){
+  const g=rulesData[gi],it=g.items[ii];
+  confirmDel((it.thread?'线程 '+it.thread:'包级规则')+' · '+g.pkg,{pkg:g.pkg,thread:it.thread||''});
+}
+function delPkg(gi){
+  const g=rulesData[gi];
+  confirmDel(`删除 ${g.pkg} 的全部 ${g.items.length} 条规则`,{pkg:g.pkg,all:true});
+}
+$('mc-cancel').onclick=()=>$('modal-confirm').hidden=true;
+$('mc-ok').onclick=()=>{$('modal-confirm').hidden=true;confirmCb&&confirmCb()};
+
+async function loadCfg(){
+  try{
+    const d=await api('/api/config');
+    $('c-interval').value=d.interval;
+    $('c-cpuset').value=d.cpuset_name;
+    $('c-file').value=d.config_file;
+    $('c-cpuset-on').textContent=d.cpuset_enabled?'已启用':'不可用';
+  }catch(e){toast(e.message)}
+}
+async function saveField(body){
+  try{await api('/api/config',body);toast('已保存');loadCfg()}
+  catch(e){toast(e.message)}
+}
+$('c-interval-save').onclick=()=>saveField({interval:Math.max(1,+$('c-interval').value||0)});
+$('c-cpuset-save').onclick=()=>saveField({cpuset_name:$('c-cpuset').value.trim()});
+$('c-file-save').onclick=()=>saveField({config_file:$('c-file').value.trim()});
+
+$('c-about').onclick=async()=>{
+  $('page-about').classList.add('show');
+  try{const d=await api('/api/status');$('a-ver').textContent='v'+d.version}catch(e){}
+};
+$('about-back').onclick=()=>$('page-about').classList.remove('show');
+$('c-donate').onclick=()=>$('page-donate').classList.add('show');
+$('s-donate').onclick=()=>$('page-donate').classList.add('show');
+$('donate-back').onclick=()=>$('page-donate').classList.remove('show');
+$('donate-ali').onclick=()=>location.href='https://qr.alipay.com/tsx183072iwa3igjxm5fjb6';
+
+startStat();
+</script>
+</body>
+</html>

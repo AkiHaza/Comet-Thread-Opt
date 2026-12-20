@@ -172,6 +172,18 @@ preserve_existing_config() {
 	mv -f "$MERGE_TEMP" "$MODPATH/applist.conf" || abort "! 无法保存升级配置"
 }
 
+preserve_runtime_settings() {
+	OLD_SETTINGS=/data/adb/modules/AppOpt/AppOpt.json
+	if [ -f "$OLD_SETTINGS" ]; then
+		cp "$OLD_SETTINGS" "$MODPATH/AppOpt.json.previous" || abort "! 无法备份现有应用设置"
+		cp "$MODPATH/AppOpt.json.previous" "$MODPATH/AppOpt.json" || abort "! 无法保留现有应用设置"
+		ui_print "- 已完整保留现有 AppOpt.json 设置"
+	else
+		printf '%s\n' '{"web_enable":true}' > "$MODPATH/AppOpt.json" || abort "! 无法初始化 AppOpt.json"
+		ui_print "- 已默认启用 Web 面板"
+	fi
+}
+
 module_instructions() {
     ui_print "********************************************"
     ui_print "线程规则: /data/adb/modules/AppOpt/applist.conf"
@@ -180,6 +192,9 @@ module_instructions() {
     ui_print "修改规则无需重启，AkiAppOpt 会自动热加载"
     ui_print "安装后可点击模块操作按钮更新对应配置"
     ui_print "GH-Proxy 开关: confige.txt 中 ghproxy=on/off"
+    ui_print "程序运行设置: /data/adb/modules/AppOpt/AppOpt.json"
+    ui_print "如需关闭 Web 面板，请将 AppOpt.json 中的 web_enable 改为 false 后重启"
+    ui_print "Web 面板地址: http://127.0.0.1:8889"
     ui_print "重启后需运行action"
     ui_print "更多说明: http://AppOpt.suto.top"
     ui_print "********************************************"
@@ -196,6 +211,7 @@ choose_mode
 choose_ghproxy
 write_device_config
 preserve_existing_config
+preserve_runtime_settings
 module_instructions
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644

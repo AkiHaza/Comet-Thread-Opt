@@ -1,5 +1,6 @@
 #!/system/bin/sh
 MODDIR=$(CDPATH= cd -P -- "${0%/*}" && pwd) || exit 1
+cd "$MODDIR" || exit 1
 RUNDIR="$MODDIR/run"
 PID_FILE="$RUNDIR/AppOpt.pid"
 WATCHDOG_FILE="$RUNDIR/AppOpt.watchdog.pid"
@@ -210,7 +211,7 @@ start_appopt() {
 	LOGGER_PID=$!
 	LOGGER_START=
 	if read_process_identity "$LOGGER_PID"; then LOGGER_START=$PROCESS_START; fi
-	nohup "$MODDIR/AppOpt" -c "$MODDIR/applist.conf" 9>&- > "$LOG_PIPE" 2>&1 &
+	nohup "$MODDIR/AppOpt" 9>&- > "$LOG_PIPE" 2>&1 &
 	APP_PID=$!
 	APP_CHILD=1
 	APP_START=

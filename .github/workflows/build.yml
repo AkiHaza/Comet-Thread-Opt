@@ -58,7 +58,7 @@ jobs:
           cp LICENSE "$MODULE_DIR/LICENSE"
           chmod 0755 "$MODULE_DIR"/*.sh
           chmod 0755 "$MODULE_DIR/META-INF/com/google/android/update-binary"
-          (cd "$MODULE_DIR" && zip -r -9 "../$artifact" . -x 'AppOpt.c')
+          (cd "$MODULE_DIR" && zip -r -9 "../$artifact" . -x '*.c' -x '*.h')
           unzip -tq "$artifact"
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
 

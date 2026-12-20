@@ -2,7 +2,7 @@
 
 基于 [AkiAppOpt](https://github.com/AkiHaza/AkiAppOpt) 的 Android 应用线程 CPU 亲和性配置模块。
 
-模块版本为 `9.0`，版本码为 `90`；AkiAppOpt 程序版本保持 `1.2.0`。
+模块版本为 `9.1`，版本码为 `91`；AkiAppOpt 程序已同步至 `Aki-1.3.0(211-1cf2030)`。
 
 ## 自动适配
 
@@ -24,27 +24,36 @@ Action 在 `ghproxy=on` 时通过 `https://gh-proxy.org/` 前缀下载 App/Game 
 ```text
 module/                    统一 Magisk 模块
 module/AppOpt.c             同步的 AkiAppOpt 源码
+module/AppOpt_*.h           运行、设置、Web 与规则编辑源码
 module/bin/arm64-v8a/       ARM64 成品
 module/bin/armeabi-v7a/     ARM32 成品
 module/bin/x86_64/          x86-64 成品
 module/bin/SHA256SUMS       成品 SHA256 校验清单
 module/config_merge.awk     升级时的规则三方合并
 module/soc_profile.sh       安装与 Action 共用的 SoC/核数识别
+module/vendor/              cJSON 源码及许可证
+module/web/                 本地 Web 管理面板
 update/                    在线更新元数据
 .github/workflows/         校验成品、检查脚本并打包模块
 ```
 
 ## 源码与成品
 
-- 源码同步自 `AkiHaza/AkiAppOpt` 的 `Dev` 分支提交 `477f008d2f773ff6f11fa7001325ab6ba9ba7998`，与本次 1.2.0 成品对应，保留在 `module/AppOpt.c` 供源码追溯。
-- 运行程序使用用户提供的 `AppOpt-Aki-1.2.0(209-477f008)-209.zip` 中的成品，版本为 `Aki-1.2.0(209-477f008)`，版本码为 `209`。
+- 源码同步自 `AkiHaza/AkiAppOpt` 的 `Dev` 分支提交 `1cf20306ad901eb0757f5b99a9b647594eece6c5`，保留 `module/AppOpt.c`、配套头文件及 cJSON 源码供源码追溯。
+- 运行程序使用上游官方 Actions 运行 `48976798133` 的 `AppOpt-Aki-1.3.0(211-1cf2030)-211.zip` 成品，版本码为 `211`；下载时已核验 GitHub 提供的产物 SHA256。Web 页面与成品来自同一提交。
 - 压缩包中的 ARM32 目录 `armabi-v7a` 映射到本仓库既有的 `armeabi-v7a` 目录，程序内容保持不变。模块仍沿用 `AppOpt` 标识。
-- CI 使用 `module/bin/SHA256SUMS` 校验三种架构的成品，并对模块脚本执行 `sh -n` 语法检查；校验通过后按原目录结构打包，不重新编译程序。源码仅保留在仓库中，不进入安装包。
+- CI 使用 `module/bin/SHA256SUMS` 校验三种架构的成品，并对模块脚本执行 `sh -n` 语法检查；校验通过后按原目录结构打包，不重新编译程序。C 源码及头文件仅保留在仓库中，不进入安装包；Web 页面与 cJSON 许可证随包分发。
 - 启动脚本同步上游 watchdog、服务锁和有界日志支持，包含 KernelSU late-load 的实例清理与恢复。PID、锁及日志统一放入权限为 `0700` 的 `run/` 目录，启动时兼容迁移旧版运行文件；日志路径为 `/data/adb/modules/AppOpt/run/AppOpt.log`。
+
+## 运行设置与 Web 面板
+
+首次安装或从没有 `AppOpt.json` 的版本升级时，安装脚本会创建该文件并默认启用 Web 面板。程序首次启动时会补全扫描间隔、cpuset 名称和规则路径。升级时若已存在 `AppOpt.json`，则保留原有设置并备份为 `AppOpt.json.previous`。安装模式及下载加速仍由 `confige.txt` 控制。
+
+刷入并重启后，在本机浏览器访问 `http://127.0.0.1:8889`，即可查看状态、编辑规则和调整运行设置。如需关闭面板，将 `/data/adb/modules/AppOpt/AppOpt.json` 中的 `web_enable` 改为 `false` 后重启；改回 `true` 并重启即可重新开启。Action 按钮继续更新模块根目录的 `applist.conf`。
 
 ## 下载与刷入
 
-GitHub Actions 的 Artifacts 直接提供可刷入的 `9.0.zip`，不再将模块 ZIP 再压缩一层。下载后无需解压，直接在 Magisk/KernelSU 的模块安装页面选择该 ZIP；压缩包根目录包含 `module.prop`、`customize.sh` 和 `META-INF/`。在线更新元数据指向 `9.0.0` Release 下的 `9.0.zip`，正式在线更新前需将同一文件发布到该 Release。
+GitHub Actions 的 Artifacts 直接提供可刷入的 `9.1.zip`，不再将模块 ZIP 再压缩一层。下载后无需解压，直接在 Magisk/KernelSU 的模块安装页面选择该 ZIP；压缩包根目录包含 `module.prop`、`customize.sh` 和 `META-INF/`。在线更新元数据指向 `9.1.0` Release 下的 `9.1.zip`，正式在线更新前需将同一文件发布到该 Release。
 
 ## 规则类型
 

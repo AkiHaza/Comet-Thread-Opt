@@ -5,8 +5,10 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -14,14 +16,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "vendor/cJSON.h"
+#include "vendor/cJSON.c"
 
-#define VERSION            "aki-1.2.0"
+#define VERSION            "aki-1.3.0"
 #define CPUSET_ROOT        "/dev/cpuset"
 #define DEFAULT_CPUSET     "AkiAppOpt"
 #define BASE_CPUSET_MAX    256
@@ -29,7 +34,7 @@
 #define MAX_THREAD_LEN     32
 #define INITIAL_RULE_CAPACITY 64
 #define DELAY_UNIT_MS      100ULL
-#define DELAY_POLL_US      100000
+#define RETRY_WAIT_MS      100
 #define INSTANCE_RUNNING_EXIT 73
 
 typedef struct AffinityRule {
@@ -42,6 +47,7 @@ typedef struct AffinityRule {
     uint32_t thread_priority;
     bool package_is_pattern;
     bool thread_is_pattern;
+    bool first_for_package;
     size_t config_order;
     struct AffinityRule* next_package_rule;
 } AffinityRule;
@@ -53,19 +59,15 @@ typedef struct {
 
 typedef struct {
     pid_t tid;
-    char name[MAX_THREAD_LEN];
-    char cpuset_dir[256];
-    cpu_set_t cpus;
+    const AffinityRule* rule; /* Owned by the main loop's applied_config. */
     uint64_t bind_after_ms;
 } ThreadInfo;
 
 typedef struct {
     pid_t pid;
     char pkg[MAX_PKG_LEN];
-    char base_cpuset[128];
-    cpu_set_t base_cpus;
     uint64_t detected_at_ms;
-    uint64_t base_delay_ms;
+    uint64_t start_ticks;
     ThreadInfo* threads;
     size_t num_threads;
     size_t threads_cap;
@@ -78,6 +80,7 @@ typedef struct {
     pid_t pid;
     char pkg[MAX_PKG_LEN];
     uint64_t detected_at_ms;
+    uint64_t start_ticks;
 } DetectedProcess;
 
 typedef struct {
@@ -89,19 +92,25 @@ typedef struct {
     char mems_str[32];
     bool cpuset_enabled;
     int base_cpuset_fd;
+    char base_path[BASE_CPUSET_MAX];
 } CpuTopology;
 
 typedef struct {
     atomic_int ref_count;
     AffinityRule* rules;
     size_t num_rules;
-    struct timespec mtime;
+    size_t num_packages;
+    size_t parse_failures;
+    struct stat file_stat;
     CpuTopology topo;
     ExactPackageRules* exact_pkg_entries;
     size_t exact_pkg_capacity;
     ExactPackageRules* wildcard_pkg_entries;
     size_t num_wildcard_pkgs;
     char config_file[4096];
+    int instance_lock_fd;
+    int legacy_lock_fd;
+    int old_lock_fd;
 } AppConfig;
 
 typedef struct {
@@ -109,19 +118,21 @@ typedef struct {
     size_t num_procs;
     size_t procs_cap;
     bool scan_all_proc;
-    pid_t* tracked_pids;
-    size_t num_tracked_pids;
-    size_t tracked_pids_cap;
+    DetectedProcess* previous;
+    size_t previous_cap;
     int last_proc_total;
 } ProcCache;
 
-static atomic_int config_updated = ATOMIC_VAR_INIT(0);
-static int inotify_fd = -1;
-static int inotify_wd = -1;
-static int inotify_supported = 0;
 static pthread_mutex_t config_mutex = PTHREAD_MUTEX_INITIALIZER;
 static AppConfig* current_config = NULL;
 static char base_cpuset[BASE_CPUSET_MAX] = CPUSET_ROOT "/" DEFAULT_CPUSET;
+static pthread_mutex_t config_edit_mutex = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int check_interval = 2;
+static atomic_size_t stats_threads = 0;
+static atomic_size_t stats_hit_pkgs = 0;
+static uint64_t program_started_ms;
+static volatile sig_atomic_t stop_requested;
+static volatile sig_atomic_t wake_fd = -1;
 
 static char* strtrim(char* s) {
     char* end;
@@ -139,6 +150,32 @@ static uint64_t monotonic_ms(void) {
         return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
     }
     return (uint64_t)time(NULL) * 1000ULL;
+}
+
+/* A pending notification survives the gap between checking the config and polling.
+ * Only use async-signal-safe operations here: the stop handler shares this path. */
+static void wake_main(void) {
+    if (wake_fd == -1) return;
+    int saved_errno = errno;
+    uint64_t one = 1;
+    while (write(wake_fd, &one, sizeof(one)) == -1 && errno == EINTR) {}
+    errno = saved_errno;
+}
+
+static void wait_until(uint64_t deadline_ms) {
+    uint64_t now = monotonic_ms();
+    if (stop_requested || now >= deadline_ms) return;
+    uint64_t remaining = deadline_ms - now;
+    int timeout = remaining > INT_MAX ? INT_MAX : (int)remaining;
+    if (wake_fd == -1) {
+        poll(NULL, 0, timeout < RETRY_WAIT_MS ? timeout : RETRY_WAIT_MS);
+        return;
+    }
+    struct pollfd fd = { .fd = wake_fd, .events = POLLIN };
+    if (poll(&fd, 1, deadline_ms == UINT64_MAX ? -1 : timeout) > 0 && (fd.revents & POLLIN)) {
+        uint64_t pending;
+        while (read(fd.fd, &pending, sizeof(pending)) == -1 && errno == EINTR) {}
+    }
 }
 
 static uint64_t delay_deadline(uint64_t detected_at_ms, uint64_t delay_ms) {
@@ -196,7 +233,9 @@ static bool set_base_cpuset(const char* name) {
 }
 
 /* The separate lock survives atomic replacement of the configuration file. */
-static int acquire_instance_lock(const char* config_file) {
+static int acquire_instance_lock(const char* config_file, int* legacy_lock, int* old_lock) {
+    *legacy_lock = -1;
+    *old_lock = -1;
     char canonical[PATH_MAX];
     if (!realpath(config_file, canonical)) {
         if (errno != ENOENT) return -1;
@@ -271,7 +310,8 @@ static int acquire_instance_lock(const char* config_file) {
     }
     close(run_fd);
     close(parent_fd);
-    /* All instance and compatibility descriptors remain held until exit. */
+    *legacy_lock = legacy_fd;
+    *old_lock = old_fd;
     return fd;
 fail:
     {
@@ -480,7 +520,7 @@ static bool ensure_cpuset_dir(const cpu_set_t* cpus, const CpuTopology* topo,
     char* name = cpu_set_to_str(cpus);
     if (!name) return false;
     char path[BASE_CPUSET_MAX + 32];
-    bool ok = build_str(path, sizeof(path), base_cpuset, "/", name, NULL) &&
+    bool ok = build_str(path, sizeof(path), topo->base_path, "/", name, NULL) &&
               build_str(dir_name, dir_name_size, name, NULL) &&
               create_cpuset_dir(path, name, topo->mems_str);
     if (!ok) dir_name[0] = '\0';
@@ -559,6 +599,7 @@ static void detect_core_types(CpuTopology* topo) {
 
 static CpuTopology init_cpu_topo(void) {
     CpuTopology topo = { .cpuset_enabled = false, .base_cpuset_fd = -1 };
+    build_str(topo.base_path, sizeof(topo.base_path), base_cpuset, NULL);
     CPU_ZERO(&topo.present_cpus);
     CPU_ZERO(&topo.e_core);
     CPU_ZERO(&topo.p_core);
@@ -672,17 +713,14 @@ static RuleAddResult add_rule(AffinityRule** rules, size_t* rules_cnt,
         return RULE_ADD_INVALID;
     }
 
-    bool shared_cpuset = false;
-    for (size_t i = 0; i < *rules_cnt; i++) {
-        if ((*rules)[i].cpuset_dir[0] && CPU_EQUAL(&(*rules)[i].cpus, &set)) {
-            build_str(rule.cpuset_dir, sizeof(rule.cpuset_dir),
-                      (*rules)[i].cpuset_dir, NULL);
-            shared_cpuset = true;
-            break;
+    if (topo->cpuset_enabled) {
+        for (size_t i = 0; i < *rules_cnt; i++) {
+            if ((*rules)[i].cpuset_dir[0] && CPU_EQUAL(&(*rules)[i].cpus, &set)) {
+                build_str(rule.cpuset_dir, sizeof(rule.cpuset_dir), (*rules)[i].cpuset_dir, NULL);
+                break;
+            }
         }
-    }
-    if (!shared_cpuset) {
-        ensure_cpuset_dir(&set, topo, rule.cpuset_dir, sizeof(rule.cpuset_dir));
+        if (!rule.cpuset_dir[0]) ensure_cpuset_dir(&set, topo, rule.cpuset_dir, sizeof(rule.cpuset_dir));
     }
 
     rule.cpus = set;
@@ -723,7 +761,7 @@ static uint64_t hash_package_name(const char* package_name) {
 static bool build_package_index(AffinityRule* rules, size_t rules_cnt,
                                 ExactPackageRules** out_exact_entries, size_t* out_exact_capacity,
                                 ExactPackageRules** out_wildcard_entries,
-                                size_t* out_wildcard_count) {
+                                size_t* out_wildcard_count, size_t* out_package_count) {
     size_t exact_rule_count = 0;
     size_t wildcard_rule_count = 0;
     for (size_t i = 0; i < rules_cnt; i++) {
@@ -759,7 +797,7 @@ static bool build_package_index(AffinityRule* rules, size_t rules_cnt,
         }
     }
 
-    size_t wildcard_count = 0;
+    size_t wildcard_count = 0, package_count = 0;
     for (size_t i = 0; i < rules_cnt; i++) {
         AffinityRule* rule = &rules[i];
         rule->next_package_rule = NULL;
@@ -780,8 +818,11 @@ static bool build_package_index(AffinityRule* rules, size_t rules_cnt,
             }
             entry = &exact_entries[slot];
         }
-        if (entry->last_rule) entry->last_rule->next_package_rule = rule;
-        else entry->first_rule = rule;
+        rule->first_for_package = entry->first_rule == NULL;
+        if (rule->first_for_package) {
+            entry->first_rule = rule;
+            package_count++;
+        } else entry->last_rule->next_package_rule = rule;
         entry->last_rule = rule;
     }
 
@@ -789,6 +830,7 @@ static bool build_package_index(AffinityRule* rules, size_t rules_cnt,
     *out_exact_capacity = exact_capacity;
     *out_wildcard_entries = wildcard_entries;
     *out_wildcard_count = wildcard_count;
+    *out_package_count = package_count;
     return true;
 }
 
@@ -805,23 +847,6 @@ static const ExactPackageRules* find_exact_package_rules(const AppConfig* cfg,
         }
     }
     return NULL;
-}
-
-static bool package_index_matches(const AppConfig* cfg, const char* package_name) {
-    if (find_exact_package_rules(cfg, package_name)) return true;
-
-    for (size_t i = 0; i < cfg->num_wildcard_pkgs; i++) {
-        if (fnmatch(cfg->wildcard_pkg_entries[i].first_rule->pkg,
-                    package_name, FNM_NOESCAPE) == 0) return true;
-    }
-    return false;
-}
-
-static bool rule_matches_package(const AffinityRule* rule, const char* package_name) {
-    if (rule->package_is_pattern) {
-        return fnmatch(rule->pkg, package_name, FNM_NOESCAPE) == 0;
-    }
-    return strcmp(rule->pkg, package_name) == 0;
 }
 
 static bool collect_package_rule_chain(ProcessInfo* proc,
@@ -851,15 +876,15 @@ static bool collect_package_rule_chain(ProcessInfo* proc,
     return true;
 }
 
-static bool collect_package_rules(const AppConfig* cfg, ProcessInfo* proc,
+static bool collect_package_rules(const AppConfig* cfg, ProcessInfo* proc, const char* name,
                                   const AffinityRule** base_rule) {
     proc->num_thread_rules = 0;
     *base_rule = NULL;
-    const ExactPackageRules* exact = find_exact_package_rules(cfg, proc->pkg);
+    const ExactPackageRules* exact = find_exact_package_rules(cfg, name);
     if (exact && !collect_package_rule_chain(proc, exact, base_rule, &cfg->topo)) return false;
     for (size_t i = 0; i < cfg->num_wildcard_pkgs; i++) {
         const ExactPackageRules* entry = &cfg->wildcard_pkg_entries[i];
-        if (rule_matches_package(entry->first_rule, proc->pkg) &&
+        if (fnmatch(entry->first_rule->pkg, name, FNM_NOESCAPE) == 0 &&
             !collect_package_rule_chain(proc, entry, base_rule, &cfg->topo)) return false;
     }
     if (proc->num_thread_rules > 1) {
@@ -926,23 +951,29 @@ static bool append_rule(AffinityRule** rules, size_t* rules_cnt, size_t* rules_c
 }
 
 static AppConfig* load_config(const char* config_file, const CpuTopology* topo,
-                              struct timespec* last_mtime) {
+                              const struct stat* previous) {
     struct stat st;
-    if (stat(config_file, &st)) return NULL;
+    if (stat(config_file, &st) || !S_ISREG(st.st_mode)) return NULL;
+    /* Atomic replacements can preserve the timestamp but change the inode. */
+    if (previous && previous->st_dev == st.st_dev && previous->st_ino == st.st_ino &&
+        previous->st_size == st.st_size &&
+        previous->st_mtim.tv_sec == st.st_mtim.tv_sec && previous->st_mtim.tv_nsec == st.st_mtim.tv_nsec &&
+        previous->st_ctim.tv_sec == st.st_ctim.tv_sec && previous->st_ctim.tv_nsec == st.st_ctim.tv_nsec)
+        return NULL;
     AppConfig* cfg = calloc(1, sizeof(AppConfig));
     if (!cfg) return NULL;
     cfg->ref_count = 1;
     cfg->topo = *topo;
+    cfg->instance_lock_fd = -1;
+    cfg->legacy_lock_fd = -1;
+    cfg->old_lock_fd = -1;
     build_str(cfg->config_file, sizeof(cfg->config_file), config_file, NULL);
 
-    if (last_mtime && last_mtime->tv_sec == st.st_mtim.tv_sec &&
-        last_mtime->tv_nsec == st.st_mtim.tv_nsec) {
-        free(cfg);
-        return NULL;
-    }
-
-    FILE* fp = fopen(config_file, "r");
+    int fd = open(config_file, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    FILE* fp = NULL;
+    if (fd != -1 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) fp = fdopen(fd, "r");
     if (!fp) {
+        if (fd != -1) close(fd);
         free(cfg);
         return NULL;
     }
@@ -962,6 +993,8 @@ static AppConfig* load_config(const char* config_file, const CpuTopology* topo,
     size_t line_number = 0, block_line = 0;
     char line[256];
     char block_pkg[MAX_PKG_LEN] = {0};
+    char pending_pkg[MAX_PKG_LEN] = {0};
+    size_t pending_line = 0;
     bool in_block = false;
 
     while (fgets(line, sizeof(line), fp)) {
@@ -976,6 +1009,9 @@ static AppConfig* load_config(const char* config_file, const CpuTopology* topo,
         }
         char* p = strtrim(line);
         if (!*p || *p == '#' || (p[0] == '/' && p[1] == '/')) continue;
+        strip_cpu_comment(p);
+        p = strtrim(p);
+        if (!*p) continue;
 
         if (in_block) {
             char* close = strchr(p, '}');
@@ -988,7 +1024,7 @@ static AppConfig* load_config(const char* config_file, const CpuTopology* topo,
 
             char* content = strtrim(p);
             if (*content) {
-                char* eq = strchr(content, '=');
+                char* eq = strrchr(content, '=');
                 if (!eq) {
                     config_warning(config_file, line_number, &fail_cnt, "线程规则缺少 =");
                 } else {
@@ -1018,30 +1054,33 @@ static AppConfig* load_config(const char* config_file, const CpuTopology* topo,
             continue;
         }
 
+        char* tail = p + strlen(p) - 1;
+        bool opens_block = *tail == '{';
+        if (opens_block) { *tail = '\0'; p = strtrim(p); }
         char* br = strchr(p, '{');
         char* eb = br ? strchr(br + 1, '}') : NULL;
-        if (br && !eb) {
-            *br = '\0';
-            if (!comment_or_empty(br + 1)) {
-                config_warning(config_file, line_number, &fail_cnt, "块开始符后仅允许注释");
-                continue;
-            }
-
+        if (opens_block && !br) {
             char* prefix = strtrim(p);
-            char* eq = strchr(prefix, '=');
+            char* eq = strrchr(prefix, '=');
             if (eq) {
                 *eq++ = '\0';
                 if (!build_str(block_pkg, sizeof(block_pkg), strtrim(prefix), NULL)) {
                     config_warning(config_file, line_number, &fail_cnt, "包名过长");
                     continue;
                 }
-                if (!append_rule(&new_rules, &rules_cnt, &rules_capacity, &cfg->topo,
+                if (*strtrim(eq) && !append_rule(&new_rules, &rules_cnt, &rules_capacity, &cfg->topo,
                                  block_pkg,
                                  "", eq, "", &fail_cnt, config_file, line_number)) goto error;
             } else if (!build_str(block_pkg, sizeof(block_pkg), prefix, NULL)) {
                 config_warning(config_file, line_number, &fail_cnt, "包名过长");
                 continue;
             }
+            if (!*block_pkg && *pending_pkg) {
+                strcpy(block_pkg, pending_pkg);
+            } else if (*pending_pkg) {
+                config_warning(config_file, pending_line, &fail_cnt, "包名后缺少块开始符 {");
+            }
+            pending_pkg[0] = '\0';
             if (!*block_pkg) {
                 config_warning(config_file, line_number, &fail_cnt, "块规则缺少包名");
                 continue;
@@ -1051,7 +1090,21 @@ static AppConfig* load_config(const char* config_file, const CpuTopology* topo,
             continue;
         }
 
-        char* eq = strchr(p, '=');
+        char* eq = strrchr(p, '=');
+        if (!br && !opens_block && strcmp(p, "}") && (!eq || !*strtrim(eq + 1))) {
+            if (*pending_pkg) config_warning(config_file, pending_line, &fail_cnt, "包名后缺少块开始符 {");
+            if (eq) *eq = '\0';
+            if (!build_str(pending_pkg, sizeof(pending_pkg), strtrim(p), NULL) || !*pending_pkg) {
+                pending_pkg[0] = '\0';
+                config_warning(config_file, line_number, &fail_cnt, "块规则包名无效或过长");
+            }
+            pending_line = line_number;
+            continue;
+        }
+        if (*pending_pkg) {
+            config_warning(config_file, pending_line, &fail_cnt, "包名后缺少块开始符 {");
+            pending_pkg[0] = '\0';
+        }
         if (!eq) {
             config_warning(config_file, line_number, &fail_cnt, "规则缺少 =");
             continue;
@@ -1079,22 +1132,32 @@ static AppConfig* load_config(const char* config_file, const CpuTopology* topo,
         if (!append_rule(&new_rules, &rules_cnt, &rules_capacity, &cfg->topo,
                          pkg, thread, eq,
                          delay_suffix, &fail_cnt, config_file, line_number)) goto error;
+        if (opens_block && *pkg && strlen(pkg) < sizeof(block_pkg)) {
+            strcpy(block_pkg, pkg);
+            in_block = true;
+            block_line = line_number;
+        }
     }
     if (ferror(fp)) goto error;
     if (in_block) config_warning(config_file, block_line, &fail_cnt, "块规则缺少结束符 }");
+    if (*pending_pkg) config_warning(config_file, pending_line, &fail_cnt, "包名后缺少块开始符 {");
 
     if (!build_package_index(new_rules, rules_cnt, &exact_pkg_entries,
                              &exact_pkg_capacity, &wildcard_pkg_entries,
-                             &wildcard_pkg_count)) goto error;
+                             &wildcard_pkg_count, &cfg->num_packages)) goto error;
 
-    if (last_mtime) *last_mtime = st.st_mtim;
     cfg->rules = new_rules;
     cfg->num_rules = rules_cnt;
     cfg->exact_pkg_entries = exact_pkg_entries;
     cfg->exact_pkg_capacity = exact_pkg_capacity;
     cfg->wildcard_pkg_entries = wildcard_pkg_entries;
     cfg->num_wildcard_pkgs = wildcard_pkg_count;
-    cfg->mtime = st.st_mtim;
+    cfg->file_stat = st;
+    cfg->parse_failures = fail_cnt;
+    if (topo->base_cpuset_fd != -1) {
+        cfg->topo.base_cpuset_fd = fcntl(topo->base_cpuset_fd, F_DUPFD_CLOEXEC, 0);
+        if (cfg->topo.base_cpuset_fd == -1) goto error;
+    }
 
     fclose(fp);
     printf("配置文件解析完成，共加载 %zu 条规则\n", rules_cnt);
@@ -1113,7 +1176,22 @@ error:
 }
 
 static int pid_cmp(const void *a, const void *b) {
-    return (*(pid_t*)a - *(pid_t*)b);
+    const DetectedProcess *lhs = a, *rhs = b;
+    return (lhs->pid > rhs->pid) - (lhs->pid < rhs->pid);
+}
+
+static uint64_t process_start_ticks(int pid_fd) {
+    char buffer[4096];
+    if (!read_file(pid_fd, "stat", buffer, sizeof(buffer))) return 0;
+    char* field = strrchr(buffer, ')');
+    if (!field || field[1] != ' ') return 0;
+    field += 2;
+    for (int number = 3; number < 22; number++) {
+        field = strchr(field, ' ');
+        if (!field) return 0;
+        while (*field == ' ') field++;
+    }
+    return strtoull(field, NULL, 10);
 }
 
 static bool proc_collect(const AppConfig* cfg, ProcCache* cache, size_t* count) {
@@ -1122,49 +1200,47 @@ static bool proc_collect(const AppConfig* cfg, ProcCache* cache, size_t* count) 
     int proc_fd = dirfd(proc_dir);
     *count = 0;
 
-    if (cache->procs == NULL) {
-        cache->procs_cap = 2048;
-        cache->procs = calloc(cache->procs_cap, sizeof(ProcessInfo));
-        if (!cache->procs) {
+    /* Keep a single reusable PID index for both incremental scans and delay timers. */
+    if (cache->num_procs > cache->previous_cap) {
+        DetectedProcess* resized = realloc(cache->previous, cache->procs_cap * sizeof(*resized));
+        if (!resized) {
             closedir(proc_dir);
             return false;
         }
+        cache->previous = resized;
+        cache->previous_cap = cache->procs_cap;
     }
-
-    size_t detected_count = cache->num_procs;
-    DetectedProcess* detected = NULL;
-    if (detected_count > 0) {
-        detected = malloc(detected_count * sizeof(DetectedProcess));
-        if (detected) {
-            for (size_t i = 0; i < detected_count; i++) {
-                detected[i].pid = cache->procs[i].pid;
-                build_str(detected[i].pkg, sizeof(detected[i].pkg), cache->procs[i].pkg, NULL);
-                detected[i].detected_at_ms = cache->procs[i].detected_at_ms;
-            }
-        } else {
-            detected_count = 0;
-        }
+    bool sorted = true;
+    for (size_t i = 0; i < cache->num_procs; i++) {
+        const ProcessInfo* proc = &cache->procs[i];
+        DetectedProcess* prev = &cache->previous[i];
+        prev->pid = proc->pid;
+        strcpy(prev->pkg, proc->pkg);
+        prev->detected_at_ms = proc->detected_at_ms;
+        prev->start_ticks = proc->start_ticks;
+        if (i && cache->previous[i - 1].pid > prev->pid) sorted = false;
     }
+    if (!sorted) qsort(cache->previous, cache->num_procs, sizeof(*cache->previous), pid_cmp);
 
+    DetectedProcess key = {0};
     struct dirent* ent;
     time_t current_time = time(NULL);
     uint64_t current_monotonic_ms = monotonic_ms();
     int current_proc_total = 0;
     while ((ent = readdir(proc_dir))) {
         char *end;
-        long pid = strtol(ent->d_name, &end, 10);
-        if (*end != '\0')  continue;
+        long parsed_pid = strtol(ent->d_name, &end, 10);
+        if (*end != '\0' || parsed_pid <= 0 || parsed_pid > INT_MAX) continue;
+        pid_t pid = (pid_t)parsed_pid;
         current_proc_total++;
 
-        if (!cache->scan_all_proc) {
-            bool is_tracked = (cache->num_tracked_pids > 0 &&
-                bsearch(&pid, cache->tracked_pids, cache->num_tracked_pids,
-                        sizeof(pid_t), pid_cmp) != NULL);
-            if (!is_tracked) {
-                struct stat statbuf;
-                if (fstatat(proc_fd, ent->d_name, &statbuf, AT_SYMLINK_NOFOLLOW) != 0) continue;
-                if (current_time - statbuf.st_mtime > 60) continue;
-            }
+        key.pid = pid;
+        const DetectedProcess* prev = cache->num_procs ?
+            bsearch(&key, cache->previous, cache->num_procs, sizeof(*cache->previous), pid_cmp) : NULL;
+        if (!cache->scan_all_proc && !prev) {
+            struct stat statbuf;
+            if (fstatat(proc_fd, ent->d_name, &statbuf, AT_SYMLINK_NOFOLLOW) != 0) continue;
+            if (current_time - statbuf.st_mtime > 60) continue;
         }
 
         int pid_fd = openat(proc_fd, ent->d_name, O_RDONLY | O_DIRECTORY);
@@ -1189,13 +1265,12 @@ static bool proc_collect(const AppConfig* cfg, ProcCache* cache, size_t* count) 
             continue;
         }
 
-        if (!package_index_matches(cfg, name)) {
-            close(pid_fd);
-            continue;
-        }
-
         if (*count >= cache->procs_cap) {
-            size_t new_cap = cache->procs_cap * 2;
+            if (cache->procs_cap > SIZE_MAX / 2 / sizeof(ProcessInfo)) {
+                close(pid_fd);
+                continue;
+            }
+            size_t new_cap = cache->procs_cap ? cache->procs_cap * 2 : 16;
             ProcessInfo* new_procs = realloc(cache->procs, new_cap * sizeof(ProcessInfo));
             if (!new_procs) {
                 close(pid_fd);
@@ -1208,38 +1283,19 @@ static bool proc_collect(const AppConfig* cfg, ProcCache* cache, size_t* count) 
 
         ProcessInfo* proc = &cache->procs[*count];
 
-        proc->pid = pid;
-        build_str(proc->pkg, sizeof(proc->pkg), name, NULL);
-        proc->detected_at_ms = current_monotonic_ms;
-        for (size_t i = 0; i < detected_count; i++) {
-            if (detected[i].pid == pid && strcmp(detected[i].pkg, name) == 0) {
-                proc->detected_at_ms = detected[i].detected_at_ms;
-                break;
-            }
-        }
-        CPU_ZERO(&proc->base_cpus);
-        proc->base_cpuset[0] = '\0';
-        proc->base_delay_ms = 0;
-        proc->num_threads = 0;
-        proc->num_thread_rules = 0;
-
         const AffinityRule* base_rule = NULL;
-        if (!collect_package_rules(cfg, proc, &base_rule)) {
+        if (!collect_package_rules(cfg, proc, name, &base_rule) ||
+            (!base_rule && proc->num_thread_rules == 0)) {
             close(pid_fd);
             continue;
         }
 
-        if (base_rule) {
-            proc->base_cpus = base_rule->cpus;
-            proc->base_delay_ms = base_rule->delay_ms;
-            build_str(proc->base_cpuset, sizeof(proc->base_cpuset),
-                      base_rule->cpuset_dir, NULL);
-        }
-
-        if (CPU_COUNT(&proc->base_cpus) == 0 && proc->num_thread_rules == 0) {
-            close(pid_fd);
-            continue;
-        }
+        proc->pid = pid;
+        proc->start_ticks = process_start_ticks(pid_fd);
+        build_str(proc->pkg, sizeof(proc->pkg), name, NULL);
+        bool same_process = prev && prev->start_ticks == proc->start_ticks && !strcmp(prev->pkg, name);
+        proc->detected_at_ms = same_process ? prev->detected_at_ms : current_monotonic_ms;
+        proc->num_threads = 0;
 
         int task_fd = openat(pid_fd, "task", O_RDONLY | O_DIRECTORY);
         close(pid_fd);
@@ -1269,15 +1325,12 @@ static bool proc_collect(const AppConfig* cfg, ProcCache* cache, size_t* count) 
             char *end2;
             long tid = strtol(tent->d_name, &end2, 10);
             if (*end2 != '\0')  continue;
-            char tname[MAX_THREAD_LEN] = {0};
-            char* trimmed_name = tname;
             const AffinityRule* matched_rule = NULL;
             if (proc->num_thread_rules > 0) {
-                char comm_path[64];
+                char comm_path[64], tname[MAX_THREAD_LEN];
                 if (!build_str(comm_path, sizeof(comm_path), tent->d_name, "/comm", NULL)) continue;
                 if (!read_file(task_fd, comm_path, tname, sizeof(tname))) continue;
-                trimmed_name = strtrim(tname);
-                matched_rule = match_thread_rule(proc, trimmed_name);
+                matched_rule = match_thread_rule(proc, strtrim(tname));
             }
 
             if (proc->num_threads >= proc->threads_cap) {
@@ -1290,21 +1343,8 @@ static bool proc_collect(const AppConfig* cfg, ProcCache* cache, size_t* count) 
 
             ThreadInfo* ti = &proc->threads[proc->num_threads];
             ti->tid = tid;
-            build_str(ti->name, sizeof(ti->name), trimmed_name, NULL);
-            CPU_ZERO(&ti->cpus);
-
-            if (matched_rule) {
-                ti->cpus = matched_rule->cpus;
-                build_str(ti->cpuset_dir, sizeof(ti->cpuset_dir),
-                          matched_rule->cpuset_dir, NULL);
-                ti->bind_after_ms = delay_deadline(proc->detected_at_ms,
-                                                   matched_rule->delay_ms);
-            } else {
-                ti->cpus = proc->base_cpus;
-                build_str(ti->cpuset_dir, sizeof(ti->cpuset_dir), proc->base_cpuset, NULL);
-                ti->bind_after_ms = delay_deadline(proc->detected_at_ms, proc->base_delay_ms);
-            }
-
+            ti->rule = matched_rule ? matched_rule : base_rule;
+            ti->bind_after_ms = delay_deadline(proc->detected_at_ms, ti->rule ? ti->rule->delay_ms : 0);
             proc->num_threads++;
         }
 
@@ -1324,12 +1364,7 @@ static bool proc_collect(const AppConfig* cfg, ProcCache* cache, size_t* count) 
         (*count)++;
     }
     closedir(proc_dir);
-    free(detected);
-    if (current_proc_total > cache->last_proc_total) {
-        cache->scan_all_proc = true;
-    } else {
-        cache->scan_all_proc = false;
-    }
+    cache->scan_all_proc = current_proc_total > cache->last_proc_total;
     cache->last_proc_total = current_proc_total;
     return true;
 }
@@ -1337,30 +1372,17 @@ static bool proc_collect(const AppConfig* cfg, ProcCache* cache, size_t* count) 
 static void update_cache(ProcCache* cache, const AppConfig* cfg, bool force_reload) {
     if (cfg->num_rules == 0) {
         cache->num_procs = 0;
-        cache->num_tracked_pids = 0;
         return;
     }
     /* A stable global thread count does not mean app threads are unchanged. */
     if (force_reload) cache->scan_all_proc = true;
     size_t new_count = 0;
-    if (!proc_collect(cfg, cache, &new_count)) return;
-
-    if (new_count > cache->tracked_pids_cap &&
-        new_count <= SIZE_MAX / sizeof(*cache->tracked_pids)) {
-        pid_t* new_pids = realloc(cache->tracked_pids, new_count * sizeof(*new_pids));
-        if (new_pids) {
-            cache->tracked_pids = new_pids;
-            cache->tracked_pids_cap = new_count;
-        }
+    if (!proc_collect(cfg, cache, &new_count)) {
+        /* A previous configuration's rule pointers cannot be reused after a reload. */
+        if (force_reload) cache->num_procs = 0;
+        return;
     }
 
-    cache->num_tracked_pids = 0;
-    for (size_t i = 0; i < new_count && i < cache->tracked_pids_cap; i++) {
-        cache->tracked_pids[cache->num_tracked_pids++] = cache->procs[i].pid;
-    }
-    if (cache->num_tracked_pids > 1) {
-        qsort(cache->tracked_pids, cache->num_tracked_pids, sizeof(pid_t), pid_cmp);
-    }
     cache->num_procs = new_count;
 }
 
@@ -1396,6 +1418,16 @@ static bool restore_cached_affinity(const ProcCache* cache, const CpuTopology* t
             continue;
         }
 
+        char process_path[64];
+        snprintf(process_path, sizeof(process_path), "/proc/%d", proc->pid);
+        int process_fd = open(process_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        uint64_t start_ticks = process_fd == -1 ? 0 : process_start_ticks(process_fd);
+        if (process_fd != -1) close(process_fd);
+        if (proc->start_ticks && start_ticks != proc->start_ticks) {
+            closedir(task_dir);
+            continue;
+        }
+
         while (true) {
             errno = 0;
             struct dirent* entry = readdir(task_dir);
@@ -1413,17 +1445,15 @@ static bool restore_cached_affinity(const ProcCache* cache, const CpuTopology* t
     return restored;
 }
 
-static int open_thread_cpuset(ThreadInfo* thread, const CpuTopology* topo) {
-    if (!topo->cpuset_enabled || topo->base_cpuset_fd == -1) return -1;
-    if (thread->cpuset_dir[0]) {
-        int fd = openat(topo->base_cpuset_fd, thread->cpuset_dir,
+static int open_rule_cpuset(const AffinityRule* rule, const CpuTopology* topo) {
+    if (rule->cpuset_dir[0]) {
+        int fd = openat(topo->base_cpuset_fd, rule->cpuset_dir,
                         O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (fd != -1) return fd;
     }
-    if (!ensure_cpuset_dir(&thread->cpus, topo, thread->cpuset_dir,
-                           sizeof(thread->cpuset_dir))) return -1;
-    return openat(topo->base_cpuset_fd, thread->cpuset_dir,
-                   O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    char dir[sizeof(rule->cpuset_dir)];
+    if (!ensure_cpuset_dir(&rule->cpus, topo, dir, sizeof(dir))) return -1;
+    return openat(topo->base_cpuset_fd, dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 }
 
 static uint64_t apply_affinity(ProcCache* cache, const CpuTopology* topo, uint64_t now_ms) {
@@ -1438,8 +1468,7 @@ static uint64_t apply_affinity(ProcCache* cache, const CpuTopology* topo, uint64
                 }
                 continue;
             }
-            bool restore_default = CPU_COUNT(&ti->cpus) == 0;
-            const cpu_set_t* target_cpus = restore_default ? &topo->present_cpus : &ti->cpus;
+            const cpu_set_t* target_cpus = ti->rule ? &ti->rule->cpus : &topo->present_cpus;
             cpu_set_t current_cpus;
             bool affinity_matches = false;
             if (sched_getaffinity(ti->tid, sizeof(current_cpus), &current_cpus) == 0) {
@@ -1453,10 +1482,10 @@ static uint64_t apply_affinity(ProcCache* cache, const CpuTopology* topo, uint64
             if (topo->cpuset_enabled && topo->base_cpuset_fd != -1) {
                 char tid_str[32];
                 snprintf(tid_str, sizeof(tid_str), "%d\n", ti->tid);
-                if (restore_default) {
+                if (!ti->rule) {
                     write_file(topo->base_cpuset_fd, "tasks", tid_str, O_WRONLY | O_APPEND);
                 } else {
-                    int fd = open_thread_cpuset(ti, topo);
+                    int fd = open_rule_cpuset(ti->rule, topo);
                     if (fd != -1) {
                         write_file(fd, "tasks", tid_str, O_WRONLY | O_APPEND);
                         close(fd);
@@ -1475,6 +1504,10 @@ static void config_release(AppConfig* cfg) {
         if (cfg->rules) free(cfg->rules);
         free(cfg->exact_pkg_entries);
         free(cfg->wildcard_pkg_entries);
+        if (cfg->topo.base_cpuset_fd != -1) close(cfg->topo.base_cpuset_fd);
+        if (cfg->instance_lock_fd != -1) close(cfg->instance_lock_fd);
+        if (cfg->legacy_lock_fd != -1) close(cfg->legacy_lock_fd);
+        if (cfg->old_lock_fd != -1) close(cfg->old_lock_fd);
         free(cfg);
     }
 }
@@ -1492,105 +1525,22 @@ static AppConfig* replace_config(AppConfig* new_config) {
     AppConfig* old_config = current_config;
     current_config = new_config;
     pthread_mutex_unlock(&config_mutex);
+    wake_main();
     return old_config;
 }
 
-static void* config_loader_thread(void* arg) {
-    int interval = *(int*)arg;
-    free(arg);
-    pthread_setname_np(pthread_self(), "ConfigLoader");
-
-    struct timespec last_mtime = { .tv_sec = -1, .tv_nsec = -1 };
-    AppConfig* initial = get_config();
-    if (initial) {
-        last_mtime = initial->mtime;
-        config_release(initial);
-    }
-    while (1) {
-        if (inotify_supported) {
-            fd_set rfds;
-            struct timeval tv;
-            FD_ZERO(&rfds);
-            FD_SET(inotify_fd, &rfds);
-            tv.tv_sec = interval;
-            tv.tv_usec = 0;
-
-            int ret = select(inotify_fd + 1, &rfds, NULL, NULL, &tv);
-            if (ret < 0) {
-                if (errno == EINTR) continue;
-                inotify_supported = 0;
-                close(inotify_fd);
-                inotify_fd = -1;
-                continue;
-            } else if (ret == 0) {
-                continue;
-            }
-
-            char buf[4096] __attribute__((aligned(8)));
-            ssize_t len = read(inotify_fd, buf, sizeof(buf));
-            if (len <= 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                    inotify_supported = 0;
-                    close(inotify_fd);
-                    inotify_fd = -1;
-                }
-                continue;
-            }
-
-            bool reload_needed = false;
-            for (char* p = buf; p < buf + len;) {
-                struct inotify_event* event = (struct inotify_event*)p;
-                if (event->mask & (IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF)) {
-                    reload_needed = true;
-
-                    if (event->mask & (IN_DELETE_SELF | IN_MOVE_SELF)) {
-                        sleep(interval);
-                        AppConfig* cfg = get_config();
-                        if (cfg) {
-                            inotify_rm_watch(inotify_fd, inotify_wd);
-                            inotify_wd = inotify_add_watch(inotify_fd, cfg->config_file, IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF);
-                            last_mtime = (struct timespec){ .tv_sec = -1, .tv_nsec = -1 };
-                            config_release(cfg);
-                        }
-                        if (inotify_wd < 0) {
-                            inotify_supported = 0;
-                            close(inotify_fd);
-                            inotify_fd = -1;
-                            break;
-                        }
-                    }
-                }
-                p += sizeof(struct inotify_event) + event->len;
-            }
-
-            if (reload_needed) {
-                AppConfig* cfg = get_config();
-                if (cfg) {
-                    AppConfig* new_config = load_config(cfg->config_file, &cfg->topo, &last_mtime);
-                    if (new_config) {
-                        AppConfig* old_config = replace_config(new_config);
-                        atomic_store(&config_updated, 1);
-                        if (old_config) config_release(old_config);
-                    }
-                    config_release(cfg);
-                }
-            }
-        } else {
-            AppConfig* cfg = get_config();
-            if (cfg) {
-                AppConfig* new_config = load_config(cfg->config_file, &cfg->topo, &last_mtime);
-                if (new_config) {
-                    AppConfig* old_config = replace_config(new_config);
-                    atomic_store(&config_updated, 1);
-                    if (old_config) config_release(old_config);
-                }
-                config_release(cfg);
-            }
-            sleep(interval);
-        }
-    }
-    return NULL;
+static bool copy_instance_locks(AppConfig* cfg, const AppConfig* source) {
+    cfg->instance_lock_fd = fcntl(source->instance_lock_fd, F_DUPFD_CLOEXEC, 0);
+    if (source->legacy_lock_fd != -1)
+        cfg->legacy_lock_fd = fcntl(source->legacy_lock_fd, F_DUPFD_CLOEXEC, 0);
+    if (source->old_lock_fd != -1)
+        cfg->old_lock_fd = fcntl(source->old_lock_fd, F_DUPFD_CLOEXEC, 0);
+    return cfg->instance_lock_fd != -1 &&
+        (source->legacy_lock_fd == -1 || cfg->legacy_lock_fd != -1) &&
+        (source->old_lock_fd == -1 || cfg->old_lock_fd != -1);
 }
+
+#include "AppOpt_runtime.h"
 
 static void print_help(const char* prog_name) {
     printf("Usage: %s [OPTIONS]\n", prog_name);
@@ -1598,11 +1548,13 @@ static void print_help(const char* prog_name) {
     printf("  -c <config_file>   指定配置文件 (默认: ./applist.conf)\n");
     printf("  -s <interval>      设置检查间隔(秒) (必须>=1, 默认: 2)\n");
     printf("  -b <cpuset_name>   指定 cpuset 目录名 (默认: AkiAppOpt)\n");
+    printf("  -w                 启用本机 Web 面板 (127.0.0.1:8889)\n");
     printf("  -v                 显示程序版本\n");
     printf("  -h                 显示帮助信息\n");
     printf("\n示例:\n");
     printf("  %s -c /data/applist.conf -s 3\n", prog_name);
     printf("  %s -b MyAppOpt\n", prog_name);
+    printf("\n设置保存于 ./AppOpt.json；命令行参数优先。\n");
     printf("\nCPU 规格支持数字范围及 e-core、p-core、hp-core、all-core。\n");
     printf("块规则示例:\n");
     printf("  com.example {\n");
@@ -1610,62 +1562,85 @@ static void print_help(const char* prog_name) {
     printf("  }\n");
 }
 
+static void request_stop(int signal_number) {
+    (void)signal_number;
+    stop_requested = 1;
+    wake_main();
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    /* fd 9 belongs to service.sh. Its shared open description retains this lock. */
     if (argc == 2 && strcmp(argv[1], "--acquire-service-lock") == 0) {
         if (flock(9, LOCK_EX | LOCK_NB) == 0) return EXIT_SUCCESS;
         return errno == EWOULDBLOCK || errno == EAGAIN ?
                INSTANCE_RUNNING_EXIT : EXIT_FAILURE;
     }
-    char config_file[4096] = "./applist.conf";
-    int sleep_interval = 2;
+    AppSettings cli = app_settings;
+    bool cli_config = false, cli_interval = false, cli_cpuset = false, cli_web = false;
     int opt;
-    while ((opt = getopt(argc, argv, "c:s:b:hv")) != -1) {
+    while ((opt = getopt(argc, argv, "c:s:b:whv")) != -1) {
         switch (opt) {
             case 'c':
-                if (!build_str(config_file, sizeof(config_file), optarg, NULL)) {
-                    fprintf(stderr, "配置文件路径过长\n");
-                    exit(EXIT_FAILURE);
+                if (!settings_path_valid(optarg)) {
+                    fprintf(stderr, "配置文件路径无效或过长\n");
+                    return EXIT_FAILURE;
                 }
-                printf("配置文件: %s\n", config_file);
+                strcpy(cli.config_file, optarg);
+                cli_config = true;
                 break;
-            case 's':
-            {
-                char *endptr;
+            case 's': {
+                char* end;
                 errno = 0;
-                long val = strtol(optarg, &endptr, 10);
-                if (errno == ERANGE || endptr == optarg || *endptr != '\0' ||
-                    val < 1 || val > INT_MAX) {
-                    fprintf(stderr, "无效的时间间隔: %s\n", optarg);
+                long value = strtol(optarg, &end, 10);
+                if (errno == ERANGE || end == optarg || *end || value < 1 || value > INT_MAX) {
                     fprintf(stderr, "间隔必须是 >=1 的整数\n");
-                    exit(EXIT_FAILURE);
+                    return EXIT_FAILURE;
                 }
-                sleep_interval = (int)val;
-                printf("检查间隔: %d 秒\n", sleep_interval);
+                cli.check_interval = (int)value;
+                cli_interval = true;
                 break;
             }
             case 'b':
-                if (!set_base_cpuset(optarg)) {
+                if (!settings_name_valid(optarg)) {
                     fprintf(stderr, "无效的 cpuset 目录名: %s\n", optarg);
-                    fprintf(stderr, "仅允许字母、数字、点、下划线和连字符，且不能为 . 或 ..\n");
-                    exit(EXIT_FAILURE);
+                    return EXIT_FAILURE;
                 }
-                printf("cpuset 目录: %s\n", base_cpuset);
+                strcpy(cli.cpuset_name, optarg);
+                cli_cpuset = true;
+                break;
+            case 'w':
+                cli_web = true;
                 break;
             case 'v':
                 printf("AppOpt 版本 %s\n", VERSION);
-                exit(EXIT_SUCCESS);
+                return EXIT_SUCCESS;
             case 'h':
                 print_help(argv[0]);
-                exit(EXIT_SUCCESS);
+                return EXIT_SUCCESS;
             default:
                 print_help(argv[0]);
-                exit(EXIT_FAILURE);
+                return EXIT_FAILURE;
         }
     }
+    if (optind != argc) {
+        fprintf(stderr, "未知参数: %s\n", argv[optind]);
+        return EXIT_FAILURE;
+    }
 
-    int instance_lock_fd = acquire_instance_lock(config_file);
+    settings_load();
+    if (cli_config) strcpy(app_settings.config_file, cli.config_file);
+    if (cli_interval) app_settings.check_interval = cli.check_interval;
+    if (cli_cpuset) strcpy(app_settings.cpuset_name, cli.cpuset_name);
+    if (cli_web) app_settings.web_enable = true;
+    if (settings_config_conflicts(app_settings.config_file)) {
+        fprintf(stderr, "规则文件不能与 AppOpt.json 设置文件相同\n");
+        return EXIT_FAILURE;
+    }
+    atomic_store(&check_interval, app_settings.check_interval);
+    set_base_cpuset(app_settings.cpuset_name);
+
+    int legacy_lock_fd, old_lock_fd;
+    int instance_lock_fd = acquire_instance_lock(app_settings.config_file, &legacy_lock_fd, &old_lock_fd);
     if (instance_lock_fd == -1) {
         if (errno == EWOULDBLOCK || errno == EAGAIN) {
             fprintf(stderr, "该配置已有 AppOpt 实例运行\n");
@@ -1674,104 +1649,89 @@ int main(int argc, char **argv) {
         perror("无法锁定配置实例");
         return EXIT_FAILURE;
     }
-
     CpuTopology topo = init_cpu_topo();
-
-    struct stat st;
-    if (stat(config_file, &st) != 0) {
-        if (write_file(AT_FDCWD, config_file, "", O_WRONLY | O_CREAT | O_EXCL)) {
-            printf("配置文件不存在，重建一个空的配置文件: %s\n", config_file);
-        }
+    int config_fd = open(app_settings.config_file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (config_fd != -1) {
+        close(config_fd);
+        printf("已创建空配置文件: %s\n", app_settings.config_file);
     }
-
-    AppConfig* initial_config = load_config(config_file, &topo, NULL);
+    AppConfig* initial_config = load_config(app_settings.config_file, &topo, NULL);
+    if (topo.base_cpuset_fd != -1) close(topo.base_cpuset_fd);
     if (!initial_config) {
+        close(instance_lock_fd);
+        if (legacy_lock_fd != -1) close(legacy_lock_fd);
+        if (old_lock_fd != -1) close(old_lock_fd);
         fprintf(stderr, "初始配置加载失败\n");
-        exit(EXIT_FAILURE);
+        return EXIT_FAILURE;
     }
+    initial_config->instance_lock_fd = instance_lock_fd;
+    initial_config->legacy_lock_fd = legacy_lock_fd;
+    initial_config->old_lock_fd = old_lock_fd;
     replace_config(initial_config);
-    atomic_store(&config_updated, 1);
+    program_started_ms = monotonic_ms();
 
-    inotify_fd = inotify_init1(IN_CLOEXEC);
-    if (inotify_fd >= 0) {
-        int flags = fcntl(inotify_fd, F_GETFL);
-        if (flags >= 0) fcntl(inotify_fd, F_SETFL, flags | O_NONBLOCK);
-        inotify_wd = inotify_add_watch(inotify_fd, config_file, IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF);
-        if (inotify_wd >= 0) {
-            inotify_supported = 1;
-            printf("启用inotify监控配置文件变更\n");
-        } else {
-            close(inotify_fd);
-            inotify_fd = -1;
-            printf("inotify初始化失败，使用轮询模式\n");
-        }
-    }
-
-    pthread_t loader_thread;
-    int* interval_ptr = malloc(sizeof(int));
-    if (!interval_ptr) {
+    wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    struct sigaction action = {0};
+    action.sa_handler = request_stop;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+    pthread_t loader;
+    int thread_error = pthread_create(&loader, NULL, config_loader_thread, NULL);
+    if (thread_error) {
+        fprintf(stderr, "无法启动配置加载器: %s\n", strerror(thread_error));
         config_release(replace_config(NULL));
-        if (inotify_supported) close(inotify_fd);
-        exit(EXIT_FAILURE);
+        return EXIT_FAILURE;
     }
-    *interval_ptr = sleep_interval;
+    pthread_detach(loader);
+    bool web_running = app_settings.web_enable && web_start();
+    if (!web_running) app_settings.web_enable = false;
+    (void)settings_save();
 
-    if (pthread_create(&loader_thread, NULL, config_loader_thread, interval_ptr) != 0) {
-        perror("配置加载器线程创建失败");
-        free(interval_ptr);
-        config_release(replace_config(NULL));
-        if (inotify_supported) close(inotify_fd);
-        exit(EXIT_FAILURE);
-    }
-    pthread_detach(loader_thread);
-
-    ProcCache cache = {0};
-    uint64_t next_scan_ms = 0;
-    uint64_t next_delayed_bind_ms = UINT64_MAX;
-    bool affinity_restore_pending = false;
-    bool affinity_restore_warning_shown = false;
+    ProcCache cache = { .scan_all_proc = true };
+    AppConfig* applied_config = NULL;
+    uint64_t next_scan_ms = 0, next_delayed_bind_ms = UINT64_MAX;
+    int previous_interval = 0;
+    bool restore_warning = false;
     printf("启动AppOpt服务 v%s\n", VERSION);
 
-    for (;;) {
-        uint64_t now_ms = monotonic_ms();
-        if (atomic_exchange(&config_updated, 0)) {
-            affinity_restore_pending = true;
-            affinity_restore_warning_shown = false;
-        }
-
-        bool force_reload = false;
-        if (affinity_restore_pending) {
-            if (!restore_cached_affinity(&cache, &topo)) {
-                if (!affinity_restore_warning_shown) {
-                    fprintf(stderr, "警告: 旧线程亲和性恢复失败，将继续重试后再应用新配置\n");
-                    affinity_restore_warning_shown = true;
-                }
-                sleep(1);
+    while (!stop_requested) {
+        AppConfig* cfg = get_config();
+        if (!cfg) { wait_until(monotonic_ms() + RETRY_WAIT_MS); continue; }
+        bool changed = cfg != applied_config;
+        if (changed) {
+            if (applied_config && !restore_cached_affinity(&cache, &applied_config->topo)) {
+                if (!restore_warning) fprintf(stderr, "警告: 旧线程亲和性恢复失败，将继续重试\n");
+                restore_warning = true;
+                config_release(cfg);
+                wait_until(monotonic_ms() + RETRY_WAIT_MS);
                 continue;
             }
-            affinity_restore_pending = false;
-            affinity_restore_warning_shown = false;
-            force_reload = true;
-            cache.scan_all_proc = true;
-            next_scan_ms = 0;
-            next_delayed_bind_ms = UINT64_MAX;
-        }
+            restore_warning = false;
+            config_release(applied_config);
+            applied_config = cfg;
+        } else config_release(cfg);
 
-        if (now_ms >= next_scan_ms) {
-            AppConfig* cfg = get_config();
-            if (cfg) {
-                update_cache(&cache, cfg, force_reload);
-                now_ms = monotonic_ms();
-                next_delayed_bind_ms = apply_affinity(&cache, &cfg->topo, now_ms);
-                config_release(cfg);
-            }
-            next_scan_ms = now_ms + (uint64_t)sleep_interval * 1000ULL;
+        int interval = atomic_load(&check_interval);
+        uint64_t now = monotonic_ms();
+        bool scan = changed || interval != previous_interval || now >= next_scan_ms;
+        if (scan) {
+            update_cache(&cache, applied_config, changed);
+            now = monotonic_ms();
+            next_scan_ms = applied_config->num_rules ? now + (uint64_t)interval * 1000ULL : UINT64_MAX;
+            previous_interval = interval;
         }
-
-        now_ms = monotonic_ms();
-        if (next_delayed_bind_ms != UINT64_MAX && now_ms >= next_delayed_bind_ms) {
-            next_delayed_bind_ms = apply_affinity(&cache, &topo, now_ms);
+        if (scan || now >= next_delayed_bind_ms) {
+            next_delayed_bind_ms = apply_affinity(&cache, &applied_config->topo, now);
         }
-        usleep(DELAY_POLL_US);
+        if (scan && web_running) runtime_stats(&cache);
+        wait_until(next_scan_ms < next_delayed_bind_ms ? next_scan_ms : next_delayed_bind_ms);
     }
+
+    if (applied_config) (void)restore_cached_affinity(&cache, &applied_config->topo);
+    for (size_t i = 0; i < cache.procs_cap; i++) process_clear(&cache.procs[i]);
+    free(cache.procs);
+    free(cache.previous);
+    config_release(applied_config);
+    return EXIT_SUCCESS;
 }
