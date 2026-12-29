@@ -64,6 +64,8 @@ GitHub Actions 的 Artifacts 直接提供可刷入的 `9.1.zip`，不再将模�
 
 规则文件修改后由 AkiAppOpt 热加载，无需重启。
 
+模块自带的 `applist.conf` 模板和从 `main` 分支下载的 App、Game 规则采用 [GNU GPLv2](module/LICENSE.config)（`GPL-2.0-only`）许可。模块程序采用 [GNU GPLv3](LICENSE)，cJSON 采用其[原有许可](module/vendor/LICENSE.cJSON)。
+
 ## 其他事项
 
 - [SutoLiu 酷安主页](http://www.coolapk.com/u/1842370)
