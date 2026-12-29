@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
 # 王者荣耀(CN,GLO)
 com.tencent.tmgp.sgame{UnityMain}=7
 com.tencent.tmgp.sgame{UnityGfxDeviceW}=2-4

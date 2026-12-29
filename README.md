@@ -8,6 +8,9 @@
 App:日常使用app线程                                                      
 Game：游戏线程                           
 Common：通用版，理论可用于所有架构的SOC，不保证使用效果                                         
+
+`app/` 和 `game/` 目录下的配置文件采用 [GNU GPLv2](LICENSE)（`GPL-2.0-only`）许可。
+
 # 其他事项
 SutoLiu的酷安[SutoLiu](http://www.coolapk.com/u/1842370)                                    
 作者主页[风凌惜桜](http://www.coolapk.com/u/27195819)                  

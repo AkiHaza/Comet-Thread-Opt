@@ -15,6 +15,9 @@ App:Hilos para uso diario de aplicaciones
 Game：Hilos para juegos                           
       
 Common：Versión universal, teóricamente compatible con todos los SOC de cualquier arquitectura, sin garantía de resultados                                          
+
+Los archivos de configuración de `app/` y `game/` se distribuyen bajo la licencia [GNU GPLv2](LICENSE) (`GPL-2.0-only`).
+
 # Otros detalles
 Perfil de Coolapk de SutoLiu [SutoLiu](http://www.coolapk.com/u/1842370)                                      
 Página principal del autor [风凌惜桜](http://www.coolapk.com/u/27195819)                  
